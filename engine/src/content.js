@@ -1,0 +1,122 @@
+// Игровой контент и баланс. Все числа здесь, чтобы крутить их после плейтеста,
+// не трогая логику. AI GM меняет только тексты и modifier из белого списка.
+
+export const ENGINE_VERSION = '0.1.0';
+export const SCHEMA_VERSION = 1;
+
+/** Тайминги фаз (мс). Дедлайн мягкий: фаза закрывается раньше, когда походили все. */
+export const MODES = {
+  FAST: { lobbyMs: 5 * 60e3, roomMs: 3 * 60e3, bossMs: 3 * 60e3 },
+  DAILY: { lobbyMs: 2 * 3600e3, roomMs: 2 * 3600e3, bossMs: 2 * 3600e3 },
+};
+
+export const LIMITS = {
+  minPlayers: 1,
+  maxPlayers: 4,
+  rooms: 3,
+  bossRounds: 3,
+  ticksPerFight: 5,
+  nameMaxChars: 16,
+};
+
+/** Архетипы (FR-01). Пассивки реализованы в combat.js. */
+export const ARCHETYPES = {
+  GUARD: { code: 'G', label: 'Страж', emoji: '🛡', hp: 150, atk: 16, def: 10, passive: 'Агр: враги бьют Стража в 60% случаев' },
+  BLADE: { code: 'B', label: 'Клинок', emoji: '🗡', hp: 100, atk: 27, def: 5, passive: 'Крит 20% ×1.8' },
+  SPARK: { code: 'S', label: 'Искра', emoji: '✨', hp: 90, atk: 15, def: 4, passive: 'Каждый тик лечит самого раненого союзника' },
+};
+
+/** Тактические пресеты (FR-02). atk/def — множители. */
+export const PRESETS = {
+  AGGRO: { code: 'A', label: 'Натиск', emoji: '⚔️', atk: 1.25, def: 0.85, hint: '+25% урона, −15% защиты' },
+  DEFEND: { code: 'D', label: 'Оборона', emoji: '🛡', atk: 0.85, def: 1.3, hint: '+30% защиты, самолечение при HP < 40%' },
+  FOCUS: { code: 'F', label: 'Фокус', emoji: '🎯', atk: 1.35, def: 1.0, hint: '+35% урона по самой слабой цели' },
+};
+export const DEFAULT_PRESET = { GUARD: 'DEFEND', BLADE: 'AGGRO', SPARK: 'FOCUS' };
+
+/**
+ * Формат эффектов общий с /gm: dmg_mult/def_mult по архетипу или ALL, heal_mult,
+ * hp_pct_on_start (−0.08 = минус 8% max HP в начале боя), boss_dmg_mult (урон врагов по героям),
+ * boss_taken_mult (урон героев по врагам). Отсутствующее поле = 1 (или 0 для hp_pct_on_start).
+ */
+
+/** Белый список модификаторов AI GM (AI_GM_SPEC §2). */
+export const MODIFIERS = {
+  MOD_NONE: { label: 'Тихо', desc: 'Без особых условий', effects: {} },
+  MOD_ACID_MIST: { label: 'Кислотный туман', desc: 'Все теряют 8% HP в начале боя, лечение +20%', effects: { hp_pct_on_start: -0.08, heal_mult: 1.2 } },
+  MOD_OVERCHARGE: { label: 'Перегрузка', desc: 'Клинок и Искра: урон +20%, защита −15%', effects: { dmg_mult: { BLADE: 1.2, SPARK: 1.2 }, def_mult: { BLADE: 0.85, SPARK: 0.85 } } },
+  MOD_IRON_WALL: { label: 'Железная стена', desc: 'Защита Стража +30%', effects: { def_mult: { GUARD: 1.3 } } },
+  MOD_BOSS_RAGE: { label: 'Ярость', desc: 'Враги бьют на 25% сильнее, но получают на 15% больше', effects: { boss_dmg_mult: 1.25, boss_taken_mult: 1.15 } },
+};
+
+/**
+ * Варианты прохождения комнаты (FR-03). Механику задаёт движок, GM выбирает два id и пишет подписи.
+ * Дополнительно к общим эффектам: enemy_hp_mult, first_strike (враги бьют первыми на 1-м тике),
+ * reward_boss_dmg (бонус к урону по боссу при победе в комнате).
+ */
+export const CHOICES = {
+  RUSH: { label: 'Прорваться напролом', hint: '+20% урона, враги бьют первыми', effects: { dmg_mult: { ALL: 1.2 }, first_strike: true, reward_boss_dmg: 0.05 } },
+  SNEAK: { label: 'Зайти с тыла', hint: 'Враги −25% HP, без трофея', effects: { enemy_hp_mult: 0.75, reward_boss_dmg: 0 } },
+  LOOT: { label: 'Вскрыть сундук', hint: 'Трофей +15% по боссу, но по вам +15%', effects: { boss_dmg_mult: 1.15, reward_boss_dmg: 0.15 } },
+  SAFE: { label: 'Держать строй', hint: 'По вам −20% урона', effects: { boss_dmg_mult: 0.8, reward_boss_dmg: 0.05 } },
+};
+
+/** Базовые статы врагов на одного игрока; комната k усиливает их на roomScale^(k-1). */
+export const ENEMIES = {
+  RAT: { name: 'Кабельная крыса', hp: 60, atk: 15, def: 3 },
+  DRONE: { name: 'Дрон-сборщик', hp: 55, atk: 17, def: 5 },
+  GOLEM: { name: 'Ржавый голем', hp: 80, atk: 13, def: 8 },
+  WISP: { name: 'Глитч-огонёк', hp: 48, atk: 19, def: 2 },
+};
+export const ROOM_SCALE = 1.15;
+
+/** Последствия комнаты. */
+export const ROOM_RULES = {
+  lossBossHpPct: 0.1, // проиграли комнату: босс +10% HP
+  reviveHpPct: 0.3, // упавшие встают с 30% HP
+  restHealPct: 0.15, // после комнаты все лечатся на 15%
+  preBossHealPct: 0.25, // перед боссом ещё +25%
+};
+
+/** Фоллбэк-пул сцен (ROADMAP этап 4). GM может переписать тексты через GM_SCENE. */
+export const SCENES = [
+  { id: 'R01', artTag: 'sewer', enemy: 'RAT', modifier: 'MOD_ACID_MIST', choices: ['RUSH', 'SAFE'], title: 'Кислотные шлюзы', text: 'Воздух разъедает броню, а из труб лезут крысы, сгрызшие оптоволокно.' },
+  { id: 'R02', artTag: 'server', enemy: 'DRONE', modifier: 'MOD_OVERCHARGE', choices: ['LOOT', 'SNEAK'], title: 'Серверная', text: 'Стойки гудят от перегрева. В углу мигает сундук с патчем.' },
+  { id: 'R03', artTag: 'foundry', enemy: 'GOLEM', modifier: 'MOD_IRON_WALL', choices: ['RUSH', 'SNEAK'], title: 'Литейный цех', text: 'Голем дремлет над ковшом. Пол горячий, но обходной мостик скрипит.' },
+  { id: 'R04', artTag: 'void', enemy: 'WISP', modifier: 'MOD_BOSS_RAGE', choices: ['SAFE', 'LOOT'], title: 'Зал ошибок', text: 'Огоньки складываются в стектрейс и злятся на всех, кто его читает.' },
+  { id: 'R05', artTag: 'archive', enemy: 'DRONE', modifier: 'MOD_NONE', choices: ['LOOT', 'SAFE'], title: 'Архив логов', text: 'Тут хранят все ваши ошибки. Дроны охраняют их как сокровище.' },
+  { id: 'R06', artTag: 'bridge', enemy: 'RAT', modifier: 'MOD_OVERCHARGE', choices: ['RUSH', 'LOOT'], title: 'Мост из кабелей', text: 'Мост искрит. Крысы считают его своим и требуют пошлину.' },
+  { id: 'R07', artTag: 'foundry', enemy: 'GOLEM', modifier: 'MOD_ACID_MIST', choices: ['SAFE', 'SNEAK'], title: 'Ржавая галерея', text: 'Кислотная капель точит голема и вас заодно.' },
+];
+
+/** Намерения босса: телеграфируются заранее, правильный пресет — контр (+20% урона, −20% входящего). */
+export const BOSS_INTENTS = {
+  SMASH: { label: 'Сокрушение', hint: 'Бьёт на 40% сильнее', counter: 'DEFEND', text: 'Архитектор заносит кулак размером с серверную стойку.' },
+  BULWARK: { label: 'Панцирь', hint: 'Защита +8', counter: 'FOCUS', text: 'Броня босса смыкается в монолит, ищите щель.' },
+  CHANNEL: { label: 'Перезагрузка', hint: 'Лечится на 8%, если не сбить 15% HP', counter: 'AGGRO', text: 'По корпусу бегут логи загрузки. Сбейте её, пока не поздно.' },
+};
+export const COUNTER_BONUS = { out: 1.2, in: 0.8 };
+
+export const BOSS = {
+  name: 'Архитектор Сбоев',
+  /** HP босса по размеру отряда (индекс = число игроков), подобрано tools/balance.js */
+  hpByParty: [0, 230, 500, 690, 980],
+  atkBase: 22,
+  atkPerPlayer: 3,
+  def: 4,
+  attacksPerTick: (n) => (n >= 3 ? 2 : 1),
+  enrageAt: 0.3,
+  enrageAtk: 1.25,
+  reviveHpPct: 0.25, // упавшие в раунде встают к следующему с 25%
+};
+
+/** Фоллбэк-комментарии GM. {name} подставляет код, модель ников не видит. */
+export const ROASTS = {
+  aggroLowHp: '{name} выбрал Натиск на {hp}% HP. Смело. Больно.',
+  topDamage: '{name} сегодня главный аргумент отряда: {dmg} урона.',
+  topHeal: '{name} вылечил {heal} HP. Остальные, скажите спасибо.',
+  wipe: 'Отряд лёг целиком. Хроника запомнит это как «тактическое отступление».',
+  noVotes: 'Никто не проголосовал, так что решила судьба. Судьба тоже не в восторге.',
+  bossCounter: 'Босс готовил {intent}, а вы ответили правильно. Подозрительно умно.',
+  generic: 'Выжили. Это уже больше, чем обещал брифинг.',
+};

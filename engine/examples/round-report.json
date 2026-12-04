@@ -1,0 +1,79 @@
+{
+  "phase": "ROOM",
+  "step": 1,
+  "outcome": "WIN",
+  "choice_id": "SAFE",
+  "choice_key": "A",
+  "vote_reason": "MAJORITY",
+  "votes": {
+    "A": 3,
+    "B": 0
+  },
+  "by_deadline": false,
+  "modifier_id": "MOD_BOSS_RAGE",
+  "scene_id": "R04",
+  "boss": null,
+  "reward_boss_dmg": 0.05,
+  "wiped": false,
+  "fighters": [
+    {
+      "user_id": "101",
+      "archetype": "GUARD",
+      "preset": "DEFEND",
+      "hp_before": 150,
+      "hp_after": 144,
+      "max_hp": 150,
+      "dmg_dealt": 40,
+      "healed": 0,
+      "downed": false,
+      "countered": false,
+      "sat_out": false
+    },
+    {
+      "user_id": "102",
+      "archetype": "SPARK",
+      "preset": "FOCUS",
+      "hp_before": 90,
+      "hp_after": 81,
+      "max_hp": 90,
+      "dmg_dealt": 65,
+      "healed": 18,
+      "downed": false,
+      "countered": false,
+      "sat_out": false
+    },
+    {
+      "user_id": "103",
+      "archetype": "BLADE",
+      "preset": "AGGRO",
+      "hp_before": 100,
+      "hp_after": 100,
+      "max_hp": 100,
+      "dmg_dealt": 39,
+      "healed": 0,
+      "downed": false,
+      "countered": false,
+      "sat_out": false
+    }
+  ],
+  "enemies": [
+    {
+      "key": "E1",
+      "name": "Глитч-огонёк",
+      "hp": 0,
+      "max_hp": 48
+    },
+    {
+      "key": "E2",
+      "name": "Глитч-огонёк",
+      "hp": 0,
+      "max_hp": 48
+    },
+    {
+      "key": "E3",
+      "name": "Глитч-огонёк",
+      "hp": 0,
+      "max_hp": 48
+    }
+  ]
+}
