@@ -466,7 +466,8 @@ function resolveBoss(s, now, events, byDeadline) {
   const report = {
     phase: 'BOSS', step: r, outcome: killed ? 'WIN' : 'LOSS', choice_id: null, by_deadline: byDeadline,
     modifier_id: s.scene.modifier, scene_id: s.scene.sceneId, wiped: res.wiped, fighters,
-    boss: { intent, hp_before: hpBefore, hp_after: b.hp, max_hp: b.maxHp, enraged: b.enraged, adds: b.adds || 0, adds_killed: res.enemies.filter((e) => e.isAdd && e.hp <= 0).length },
+    boss: { intent, hp_before: hpBefore, hp_after: b.hp, max_hp: b.maxHp, enraged: b.enraged, adds: b.adds || 0, adds_killed: res.enemies.filter((e) => e.isAdd && e.hp <= 0).length,
+      adds_state: res.enemies.filter((e) => e.isAdd).map((e) => ({ hp: Math.max(0, e.hp), max_hp: e.maxHp })) },
   };
   record(s, report, res.log, events, 'BOSS_ROUND_RESOLVED');
   if (killed) finish(s, 'VICTORY', now, events);

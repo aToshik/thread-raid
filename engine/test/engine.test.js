@@ -487,3 +487,16 @@ test('новое действие подхватывается без правк
     assert.ok(rep.enemies.every((e) => e.max_hp <= 40), 'враги ослаблены новым действием');
   } finally { delete A.TEST_TRAP; }
 });
+
+test('отчёт босса показывает HP слуг, доска их HP и явно говорит, пали они или нет', () => {
+  let s = act(lobby(2), { type: 'START', userId: '101' }).state;
+  let t = 0;
+  while (s.phase !== 'BOSS') { t += 1000; for (const u of ['101', '102']) s = reduce(s, { type: 'ROOM_ACT', userId: u, act: 'STRIKE' }, t).state; }
+  const vm = buildBoardViewModel(s);
+  assert.ok(vm.boss.adds.hp > 0 && vm.boss.adds.maxHp > 0 && vm.boss.adds.shield);
+  for (const u of ['101', '102']) s = reduce(s, { type: 'READY', userId: u }, t + 1).state;
+  const rep = s.history.find((r) => r.phase === 'BOSS');
+  assert.equal(rep.boss.adds_state.length, rep.boss.adds);
+  const lines = buildBoardViewModel(s).last?.lines.join('\n') ?? '';
+  assert.match(lines, /Слуги пали|Слуг срублено/);
+});

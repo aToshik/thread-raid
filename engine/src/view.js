@@ -40,7 +40,12 @@ function lastResultView(s) {
     else lines.push('Отряд отступил. Босс стал крепче: +10% HP');
   } else {
     lines.push(`Босс: ${r.boss.hp_before} → ${r.boss.hp_after} HP${r.boss.enraged ? ' · в ярости' : ''}`);
-    if (r.boss.adds) lines.push(r.boss.adds_killed >= r.boss.adds ? `🦴 Слуги развеяны (${r.boss.adds_killed}/${r.boss.adds})` : `🦴 Слуг срублено: ${r.boss.adds_killed}/${r.boss.adds}`);
+    if (r.boss.adds) {
+      const st = (r.boss.adds_state ?? []).map((a) => `${a.hp}/${a.max_hp} HP`).join(', ');
+      lines.push(r.boss.adds_killed >= r.boss.adds
+        ? `🦴 Слуги пали (${r.boss.adds_killed}/${r.boss.adds}), щит снят: босс получал полный урон`
+        : `🦴 Слуг срублено ${r.boss.adds_killed}/${r.boss.adds}${st ? ` (осталось: ${st})` : ''}, босс остался под щитом: −15% урона`);
+    }
   }
   for (const f of r.fighters) {
     if (f.sat_out) { lines.push(`${ARCHETYPES[f.archetype].emoji} ${name(f.user_id)}: без сознания`); continue; }
@@ -85,7 +90,7 @@ export function buildBoardViewModel(s) {
         return {
           name: s.boss.name, emoji: '💀', hp: s.boss.hp, maxHp: s.boss.maxHp, pct: pct(s.boss.hp, s.boss.maxHp), enraged: s.boss.enraged,
           intent: it && s.phase === 'BOSS' ? { id: s.boss.intent, label: it.label, omen: it.omen } : null,
-          adds: s.phase === 'BOSS' && s.boss.adds ? { count: s.boss.adds, name: ADDS.name } : null,
+          adds: s.phase === 'BOSS' && s.boss.adds ? { count: s.boss.adds, name: ADDS.name, hp: ADDS.hp, maxHp: ADDS.hp, shield: '−15%' } : null,
         };
       })()
       : null,
