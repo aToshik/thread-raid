@@ -9,44 +9,30 @@
 //   ANTHROPIC_API_KEY=...       необязательно: без него AI GM берёт запасные сцены
 //   BOARD_MODES=widget,rich,html  порядок попыток доски (по умолчанию так)
 // Токены не печатаются: всё, что уходит в лог, проходит через маску.
-import { readFileSync, existsSync, appendFileSync, mkdirSync } from 'node:fs';
+import { appendFileSync, mkdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join, resolve } from 'node:path';
 import { createBot, COMMANDS } from '../../core/bot.js';
 import { createSqliteStore } from './sqlite-store.mjs';
+import { loadEnvFiles, keyHint } from './env.mjs';
+import { makeScrub } from './mask.mjs';
+import { resolveLLMConfig } from '../../../gm/index.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DATA = resolve(HERE, '../../data');
 
-function loadEnv() {
-  for (const start of [process.cwd(), HERE]) {
-    let dir = resolve(start);
-    for (;;) {
-      const f = join(dir, '.env');
-      if (existsSync(f)) {
-        for (const line of readFileSync(f, 'utf8').split(/\r?\n/)) {
-          const m = line.match(/^\s*([A-Z0-9_]+)\s*=\s*(.*?)\s*$/);
-          if (m && !(m[1] in process.env)) process.env[m[1]] = m[2].replace(/^['"]|['"]$/g, '');
-        }
-        return f;
-      }
-      const up = dirname(dir);
-      if (up === dir) break;
-      dir = up;
-    }
-  }
-  return null;
-}
-
-const ENV_FILE = loadEnv();
+const ENV = loadEnvFiles([process.cwd(), HERE]);
+const ENV_FILE = ENV.files.join(', ') || null;
 const TOKEN = process.env.TELEGRAM_BOT_TOKEN;
-const AKEY = process.env.ANTHROPIC_API_KEY || '';
+// GM включается, если для выбранного провайдера (по умолчанию anthropic) нашёлся ключ: ANTHROPIC_API_KEY или GM_API_KEY
+const GM_CFG = resolveLLMConfig({ env: process.env });
+const AKEY = GM_CFG.error ? '' : (GM_CFG.apiKey ?? '').trim();
 if (!TOKEN || !/^\d+:[\w-]{30,}$/.test(TOKEN)) {
   console.error(`Нет корректного TELEGRAM_BOT_TOKEN (.env ${ENV_FILE ? 'найден: ' + ENV_FILE : 'не найден'})`);
   process.exit(1);
 }
 const secrets = [TOKEN, AKEY].filter(Boolean);
-const scrub = (x) => secrets.reduce((s, k) => s.split(k).join('***'), String(x));
+const scrub = makeScrub(secrets);
 mkdirSync(DATA, { recursive: true });
 const LOG = join(DATA, 'bot.log');
 const log = (rec) => {
@@ -86,7 +72,12 @@ const bot = createBot({
   config: { deferBoard: true, ...(process.env.BOARD_MODES ? { boardModes: process.env.BOARD_MODES.split(',').map((s) => s.trim()) } : {}) },
 });
 
-log({ event: 'started', bot: me.result.username, gm: AKEY ? 'claude' : 'fallback', env: ENV_FILE });
+// Строка про GM при старте: что включено или почему нет. Сам ключ никогда не печатается.
+const gmLine = AKEY
+  ? `gm: enabled (${GM_CFG.provider ?? GM_CFG.kind}, ${GM_CFG.model})${keyHint(AKEY) ? `, но ${keyHint(AKEY)}` : ''}`
+  : `gm: disabled (${GM_CFG.error ? `ошибка настроек: ${GM_CFG.error}` : !ENV.files.length ? '.env не найден' : `нет ключа ${process.env.GM_PROVIDER ? 'для GM_PROVIDER=' + process.env.GM_PROVIDER : 'ANTHROPIC_API_KEY'} в .env: ${ENV.files.join(', ')}`}), будут запасные сцены`;
+console.log(gmLine);
+log({ event: 'started', bot: me.result.username, gm: AKEY ? 'llm' : 'fallback', gm_status: gmLine, env: ENV.files, env_vars: ENV.loaded });
 console.log(`\n✅ @${me.result.username} запущен. Напиши /raid в группе с ботом. Остановить: Ctrl+C\n`);
 
 // Доски и дедлайны рисует только sweep, клики лишь меняют состояние и сразу отвечают
