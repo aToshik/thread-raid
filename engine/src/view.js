@@ -1,0 +1,194 @@
+// Слой представления. Движок ничего не знает о Telegram: отсюда выходит BoardViewModel,
+// а рендереры (rich-сообщение, HTML-виджет, простой текст) превращают его в конкретный формат.
+import { ARCHETYPES, PRESETS, MODIFIERS, CHOICES, BOSS_INTENTS, LIMITS } from './content.js';
+import { encodeButton, utf8Bytes } from './protocol.js';
+
+const pct = (a, b) => (b > 0 ? Math.max(0, Math.min(100, Math.round((a / b) * 100))) : 0);
+
+function badgeFor(s) {
+  switch (s.phase) {
+    case 'LOBBY': return 'Сбор отряда';
+    case 'ROOM': return `Комната ${s.step}/${LIMITS.rooms}`;
+    case 'BOSS': return `Босс · раунд ${s.step}/${LIMITS.bossRounds}`;
+    default: return s.outcome === 'VICTORY' ? 'Победа' : s.outcome === 'DEFEAT' ? 'Поражение' : 'Рейд отменён';
+  }
+}
+
+function partyRow(s, p) {
+  const a = ARCHETYPES[p.arch];
+  const pr = PRESETS[p.preset];
+  return {
+    id: p.id, name: p.name, arch: p.arch, archLabel: a.label, emoji: a.emoji,
+    preset: p.preset, presetLabel: pr.label, presetEmoji: pr.emoji,
+    hp: p.hp, maxHp: p.maxHp, pct: pct(p.hp, p.maxHp), downed: p.hp <= 0,
+    acted: p.acted, isLeader: p.id === s.leaderId,
+  };
+}
+
+function lastResultView(s) {
+  const lr = s.lastResult;
+  if (!lr) return null;
+  const r = lr.report;
+  const name = (id) => s.players.find((p) => p.id === id)?.name ?? '???';
+  const lines = [];
+  if (r.phase === 'ROOM') {
+    const ch = CHOICES[r.choice_id];
+    const why = { MAJORITY: 'большинством', LEADER: 'голосом лидера', COIN: 'жребием', NO_VOTES: 'жребием, никто не голосовал' }[r.vote_reason];
+    lines.push(`Выбрали «${ch.label}» ${why}`);
+    if (r.outcome === 'WIN') lines.push(r.reward_boss_dmg > 0 ? `Комната зачищена. Трофей: +${Math.round(r.reward_boss_dmg * 100)}% урона по боссу` : 'Комната зачищена');
+    else lines.push('Отряд отступил. Босс стал крепче: +10% HP');
+  } else {
+    lines.push(`Босс: ${r.boss.hp_before} → ${r.boss.hp_after} HP${r.boss.enraged ? ' · в ярости' : ''}`);
+  }
+  for (const f of r.fighters) {
+    if (f.sat_out) { lines.push(`${ARCHETYPES[f.archetype].emoji} ${name(f.user_id)}: без сознания`); continue; }
+    const bits = [`${f.dmg_dealt} урона`];
+    if (f.healed) bits.push(`${f.healed} лечения`);
+    if (f.countered) bits.push('контр!');
+    if (f.downed) bits.push('упал');
+    lines.push(`${ARCHETYPES[f.archetype].emoji} ${name(f.user_id)}: ${bits.join(', ')}`);
+  }
+  const title = r.phase === 'ROOM'
+    ? `Итог комнаты ${r.step}: ${r.outcome === 'WIN' ? 'победа' : 'провал'}`
+    : `Итог раунда ${r.step}: ${r.outcome === 'WIN' ? 'босс повержен' : 'босс держится'}`;
+  return { title, outcome: r.outcome, phase: r.phase, step: r.step, lines, roast: lr.roast };
+}
+
+/**
+ * Общая доска рейда для всех. Не содержит ничего персонального.
+ * @param {object} s MatchState
+ */
+export function buildBoardViewModel(s) {
+  const sc = s.scene;
+  const showScene = (s.phase === 'ROOM' || s.phase === 'BOSS') && sc;
+  const active = s.phase === 'ROOM' || s.phase === 'BOSS';
+  const vm = {
+    matchId: s.matchId, short: s.short, version: s.version, phaseSeq: s.phaseSeq,
+    phase: s.phase, step: s.step, outcome: s.outcome,
+    header: { title: s.phase === 'SUMMARY' ? 'Хроника рейда' : showScene ? sc.title : 'ThreadRaid', badge: badgeFor(s) },
+    deadline: s.phase === 'SUMMARY' ? null : { at: s.deadline, soft: s.phase !== 'LOBBY' },
+    progress: active
+      ? { acted: s.players.filter((p) => p.acted).length, total: s.players.length, waitingFor: s.players.filter((p) => !p.acted).map((p) => p.name) }
+      : null,
+    scene: showScene
+      ? { title: sc.title, text: sc.text, artTag: sc.artTag, source: sc.source, modifier: { id: sc.modifier, label: MODIFIERS[sc.modifier].label, desc: MODIFIERS[sc.modifier].desc } }
+      : null,
+    boss: s.boss
+      ? (() => {
+        const it = s.boss.intent ? BOSS_INTENTS[s.boss.intent] : null;
+        return {
+          name: s.boss.name, hp: s.boss.hp, maxHp: s.boss.maxHp, pct: pct(s.boss.hp, s.boss.maxHp), enraged: s.boss.enraged,
+          intent: it && s.phase === 'BOSS' ? { id: s.boss.intent, label: it.label, hint: it.hint, counter: it.counter, counterLabel: PRESETS[it.counter].label } : null,
+        };
+      })()
+      : null,
+    party: s.players.map((p) => partyRow(s, p)),
+    vote: s.phase === 'ROOM'
+      ? { options: sc.choices.map((c, i) => {
+        const key = i === 0 ? 'A' : 'B';
+        return { key, id: c.id, label: c.label, hint: CHOICES[c.id].hint, votes: s.players.filter((p) => p.vote === key).length };
+      }) }
+      : null,
+    buffs: { bossDmgPct: Math.round(s.buffs.bossDmg * 100), bossHpPct: Math.round(s.buffs.bossHpPct * 100) },
+    last: lastResultView(s),
+    roast: sc?.roast ?? s.lastResult?.roast ?? null,
+    summary: s.summary,
+    slots: { used: s.players.length, max: LIMITS.maxPlayers },
+    buttons: boardButtons(s),
+  };
+  return vm;
+}
+
+function boardButtons(s) {
+  const b = (text, cmd, arg) => ({ text, data: encodeButton(s, cmd, arg) });
+  switch (s.phase) {
+    case 'LOBBY': {
+      const rows = [Object.entries(ARCHETYPES).map(([, a]) => b(`${a.emoji} ${a.label}`, 'J', a.code))];
+      rows.push([b('⚙️ Мой пресет', 'M'), b('▶️ Старт', 'S')]);
+      return rows;
+    }
+    case 'ROOM': {
+      const rows = s.scene.choices.map((c, i) => {
+        const key = i === 0 ? 'A' : 'B';
+        const n = s.players.filter((p) => p.vote === key).length;
+        return [b(`${key}: ${c.label}${n ? ` · ${n}` : ''}`, 'V', key)];
+      });
+      rows.push([b('⚙️ Мой пресет', 'M'), b('👥 Отряд', 'T')]);
+      return rows;
+    }
+    case 'BOSS':
+      return [
+        Object.values(PRESETS).map((p) => b(`${p.emoji} ${p.label}`, 'P', p.code)),
+        [b('✅ Оставить пресет', 'R'), b('👥 Отряд', 'T')],
+      ];
+    default:
+      return [];
+  }
+}
+
+/**
+ * Личное меню игрока (эфемерное сообщение в rich-рендере или локальная вкладка в виджете).
+ */
+export function buildPersonalViewModel(s, userId) {
+  const me = s.players.find((p) => p.id === String(userId));
+  const b = (text, cmd, arg) => ({ text, data: encodeButton(s, cmd, arg) });
+  const canJoin = (s.phase === 'LOBBY' || s.phase === 'ROOM') && s.players.length < LIMITS.maxPlayers;
+  if (!me) {
+    return {
+      joined: false,
+      lines: [canJoin ? 'Ты ещё не в отряде. Выбери класс:' : 'Отряд уже в бою, следи за доской.'],
+      buttons: canJoin ? [Object.values(ARCHETYPES).map((a) => b(`${a.emoji} ${a.label}`, 'J', a.code))] : [],
+    };
+  }
+  const a = ARCHETYPES[me.arch];
+  const lines = [
+    `${a.emoji} ${a.label} · ${me.hp}/${me.maxHp} HP`,
+    `Пассивка: ${a.passive}`,
+    `Пресет: ${PRESETS[me.preset].emoji} ${PRESETS[me.preset].label} (${PRESETS[me.preset].hint})`,
+  ];
+  if (s.phase === 'BOSS' && s.boss?.intent) {
+    const it = BOSS_INTENTS[s.boss.intent];
+    lines.push(`Босс готовит «${it.label}». Контр: ${PRESETS[it.counter].label}`);
+  }
+  const buttons = [];
+  if (s.phase !== 'SUMMARY') {
+    buttons.push(Object.values(PRESETS).map((p) => b(`${p.code === PRESETS[me.preset].code ? '● ' : ''}${p.emoji} ${p.label}`, 'P', p.code)));
+  }
+  if (s.phase === 'LOBBY') {
+    buttons.push(Object.values(ARCHETYPES).map((x) => b(`${x.code === a.code ? '● ' : ''}${x.emoji} ${x.label}`, 'J', x.code)));
+    buttons.push([b('🚪 Выйти', 'L')]);
+  }
+  return { joined: true, me: partyRow(s, me), lines, buttons };
+}
+
+// ---------------------------------------------------------------- виджет
+
+const PHASE_IDX = { LOBBY: 0, ROOM: 1, BOSS: 2, SUMMARY: 3 };
+const ARCH_IDX = Object.keys(ARCHETYPES);
+const PRESET_IDX = Object.keys(PRESETS);
+const INTENT_IDX = Object.keys(BOSS_INTENTS);
+const MOD_IDX = Object.keys(MODIFIERS);
+const OUTCOME_IDX = { VICTORY: 1, DEFEAT: 2, CANCELLED: 3 };
+
+/**
+ * Компактное состояние для chatData HTML-виджета (≤1024 байт): только числа.
+ * Тексты (сцена, roast) идут в подпись сообщения, имена — в publicData или подпись.
+ * Индексы перечислений экспортированы как WIDGET_ENUMS, чтобы шаблон виджета их расшифровал.
+ */
+export function toWidgetData(s) {
+  const data = {
+    k: s.short, v: s.version, s: s.phaseSeq, p: PHASE_IDX[s.phase], st: s.step,
+    d: Math.floor(s.deadline / 1000),
+    m: s.scene ? MOD_IDX.indexOf(s.scene.modifier) : 0,
+    h: s.players.map((p) => [ARCH_IDX.indexOf(p.arch), PRESET_IDX.indexOf(p.preset), p.hp, p.maxHp, p.acted ? 1 : 0]),
+  };
+  if (s.boss) data.b = [s.boss.hp, s.boss.maxHp, s.boss.intent ? INTENT_IDX.indexOf(s.boss.intent) : -1, s.boss.enraged ? 1 : 0];
+  if (s.phase === 'ROOM') data.c = ['A', 'B'].map((k) => s.players.filter((p) => p.vote === k).length);
+  if (s.outcome) data.o = OUTCOME_IDX[s.outcome];
+  const json = JSON.stringify(data);
+  const bytes = utf8Bytes(json);
+  if (bytes > 1024) throw new Error(`widget chatData too big: ${bytes} bytes`);
+  return json;
+}
+
+export const WIDGET_ENUMS = { phases: Object.keys(PHASE_IDX), archetypes: ARCH_IDX, presets: PRESET_IDX, intents: INTENT_IDX, modifiers: MOD_IDX, outcomes: [null, 'VICTORY', 'DEFEAT', 'CANCELLED'] };
