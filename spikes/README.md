@@ -5,8 +5,10 @@
 ## 1. `stage0/bot.mjs` — Bot API на живом боте (локально, Node ≥ 18, без зависимостей)
 
 ```bash
-BOT_TOKEN=123:ABC node spikes/stage0/bot.mjs
+node spikes/stage0/bot.mjs   # токен из .env: TELEGRAM_BOT_TOKEN=...
 ```
+
+Положи `.env` с `TELEGRAM_BOT_TOKEN=...` в корень репозитория или любую родительскую папку (например `tg-game/.env`). Он в .gitignore, токен скрипт не печатает.
 
 Подготовка бота: @BotFather → `/newbot`, затем `/setprivacy` → Disable. Добавить бота в группу админом.
 В группе: `/eph`, `/board` (жать кнопки с разных аккаунтов), `/stress 30`, `/poll 10`, `/pollclose 10`, `/widget`, `/report`.

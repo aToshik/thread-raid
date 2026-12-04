@@ -2,7 +2,10 @@
 // Stage 0 spike: проверка гипотез платформы Telegram на живом боте.
 // Без зависимостей, Node >= 18. Long polling (вебхук на боте будет снят).
 //
-//   BOT_TOKEN=123:ABC node spikes/stage0/bot.mjs
+//   node spikes/stage0/bot.mjs
+//
+// Токен читается из .env (TELEGRAM_BOT_TOKEN=...): ищем в текущей папке, затем вверх по дереву
+// (например ~/…/tg-game/.env). Токен никогда не печатается и не пишется в лог.
 //
 // Команды (в группе, где бот админ, privacy mode выключен):
 //   /eph            — эфемерное сообщение отправителю, правка через 3 с, удаление через 8 с
@@ -18,17 +21,43 @@
 
 import { appendFileSync, readFileSync, existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 
-const TOKEN = process.env.BOT_TOKEN;
-if (!TOKEN) { console.error('Нужен BOT_TOKEN в окружении'); process.exit(1); }
+function loadEnv() {
+  for (const start of [process.cwd(), dirname(fileURLToPath(import.meta.url))]) {
+    let dir = resolve(start);
+    for (;;) {
+      const f = join(dir, '.env');
+      if (existsSync(f)) {
+        for (const line of readFileSync(f, 'utf8').split(/\r?\n/)) {
+          const m = line.match(/^\s*([A-Z0-9_]+)\s*=\s*(.*?)\s*$/);
+          if (m && !(m[1] in process.env)) process.env[m[1]] = m[2].replace(/^['"]|['"]$/g, '');
+        }
+        return f;
+      }
+      const up = dirname(dir);
+      if (up === dir) break;
+      dir = up;
+    }
+  }
+  return null;
+}
+const ENV_FILE = loadEnv();
+const TOKEN = process.env.TELEGRAM_BOT_TOKEN;
+if (!TOKEN || !/^\d+:[\w-]{30,}$/.test(TOKEN)) {
+  console.error(`Нет корректного TELEGRAM_BOT_TOKEN (.env ${ENV_FILE ? 'найден: ' + ENV_FILE : 'не найден'})`);
+  process.exit(1);
+}
+// Всё, что уходит в консоль или лог, прогоняем через маску токена
+const scrub = (x) => String(x).split(TOKEN).join('***');
 const API = `https://api.telegram.org/bot${TOKEN}`;
 const LOG = join(dirname(fileURLToPath(import.meta.url)), 'results.jsonl');
 
 const log = (rec) => {
   const line = JSON.stringify({ t: new Date().toISOString(), ...rec });
-  appendFileSync(LOG, line + '\n');
-  console.log(line.length > 400 ? line.slice(0, 400) + '…' : line);
+  const safe = scrub(line);
+  appendFileSync(LOG, safe + '\n');
+  console.log(safe.length > 400 ? safe.slice(0, 400) + '…' : safe);
 };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -43,7 +72,7 @@ async function call(method, params = {}, test = '-') {
     });
     res = await r.json();
   } catch (e) {
-    res = { ok: false, error_code: -1, description: String(e) };
+    res = { ok: false, error_code: -1, description: scrub(e) };
   }
   if (method !== 'getUpdates') {
     log({ test, method, ok: res.ok, ms: Date.now() - t0, error_code: res.error_code,
@@ -263,7 +292,7 @@ async function main() {
   for (;;) {
     const r = await call('getUpdates', { offset, timeout: 30,
       allowed_updates: ['message', 'callback_query', 'poll', 'poll_answer', 'widget_query'] });
-    if (!r.ok) { console.error(r.description); await sleep(3000); continue; }
+    if (!r.ok) { console.error(scrub(r.description)); await sleep(3000); continue; }
     for (const u of r.result) {
       offset = u.update_id + 1;
       const type = Object.keys(u).find((k) => k !== 'update_id');
