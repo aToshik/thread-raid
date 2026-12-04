@@ -469,8 +469,11 @@ export function createBot(deps) {
     const old = row.state;
     row.state = newState;
     trackMeta(row, events);
+    // GM пишет сцену следующей фазы уже в перерыве: подкол по итогу виден сразу, задержка LLM прячется в паузе.
+    // Первая комната (из лобби) и случай, когда сцену не успели приготовить, обрабатываются при открытии фазы.
     const opened = [...events].reverse().find((e) => e.type === 'PHASE_OPENED' && e.needsGmScene && e.phaseSeq === newState.phaseSeq);
-    if (opened) await applyGm(row);
+    const paused = events.some((e) => e.type === 'INTERMISSION' && e.phaseSeq === newState.phaseSeq);
+    if (opened || paused) await applyGm(row);
     row.board.dirty = true;
     if (row.state.phaseSeq !== old.phaseSeq) {
       row.board.force = true; // смена фазы: без паузы editGapMs
@@ -547,7 +550,7 @@ export function createBot(deps) {
     const report = s.lastResult?.report ?? null;
     const names = Object.fromEntries(s.players.map((p) => [p.id, p.name]));
     const ctx = {
-      next: s.phase === 'BOSS' ? { phase: 'BOSS', step: s.step, intent: s.boss?.intent } : { phase: 'ROOM', step: s.step },
+      next: (() => { const n = s.phase === 'INTERMISSION' ? s.next : { phase: s.phase, step: s.step, intent: s.boss?.intent }; return n.phase === 'BOSS' ? { phase: 'BOSS', step: n.step, intent: n.intent ?? s.boss?.intent } : { phase: 'ROOM', step: n.step }; })(),
       party: s.players.map((p) => ({
         user_id: p.id, archetype: p.arch, preset: p.preset, hp: p.hp, max_hp: p.maxHp,
         afk: report?.fighters?.some((f) => f.user_id === p.id && f.acted === false && !f.sat_out) || undefined,
@@ -565,9 +568,16 @@ export function createBot(deps) {
     let action;
     try { action = await getGMAction(report, ctx, gmOpts); } catch (e) { log({ event: 'gm_error', error: String(e) }); return; }
     const res = reduce(row.state, action, now());
-    log({ event: 'gm', chatId: row.chatId, phase: s.phase, step: s.step, source: action.meta?.source, ms: action.meta?.ms, error: action.meta?.error, applied: !res.error });
+    log({
+      event: 'gm', chatId: row.chatId, phase: s.phase, step: s.step, source: action.meta?.source, voice: action.scene.voice,
+      ms: action.meta?.ms, error: action.meta?.error, applied: !res.error,
+      // что из ответа LLM пришлось заменить запасным текстом (поля) и подробности починки
+      fallback_fields: (action.meta?.repairs ?? []).filter((x) => !x.endsWith(':trimmed')).map((x) => x.split(':')[0]),
+      repairs: action.meta?.repairs,
+    });
     if (res.error) return;
     row.state = res.state;
+    row.board.dirty = true;
     row.meta.recentTitles = [...row.meta.recentTitles, action.scene.title].slice(-6);
     if (action.scene.scene_id) row.meta.recentSceneIds = [...row.meta.recentSceneIds, action.scene.scene_id].slice(-12);
   }

@@ -79,7 +79,8 @@ export function createMatch({ matchId, chatId = null, leaderId, mode = 'FAST', s
     boss: null,
     buffs: { bossDmg: 0, bossHpPct: 0 },
     usedScenes: [],
-    next: null, // что откроется после перерыва: { phase: 'ROOM'|'BOSS', step }
+    next: null, // что откроется после перерыва: { phase: 'ROOM'|'BOSS', step, intent? }
+    pendingGm: null, // сцена следующей фазы от GM, приготовленная в перерыве
     lastResult: null,
     history: [],
     outcome: null,
@@ -215,6 +216,15 @@ export function reduce(state, action, now) {
       return ok();
     }
     case 'GM_SCENE': {
+      if (s.phase === 'INTERMISSION') { // сцену следующей фазы GM готовит в перерыве, а подкол по итогу сразу виден на доске
+        if (action.phaseSeq == null) return fail('STALE');
+        const v = validateGmScene(action.scene, s.next?.phase ?? 'ROOM');
+        if (!v.ok) { events.push({ type: 'GM_REJECTED', reason: v.reason }); return fail('BAD_GM'); }
+        s.pendingGm = v.scene;
+        if (v.scene.roast && s.lastResult) { s.lastResult.roast = v.scene.roast; s.lastResult.voice = v.scene.voice; }
+        events.push({ type: 'GM_APPLIED', phase: 'INTERMISSION', step: s.step });
+        return ok();
+      }
       if (s.phase !== 'ROOM' && s.phase !== 'BOSS') return fail('WRONG_PHASE');
       if (action.phaseSeq == null) return fail('STALE');
       const v = validateGmScene(action.scene, s.phase);
@@ -280,10 +290,11 @@ function openRoom(s, k, now, events) {
     choices: sc.choices.map((id) => ({ id, label: CHOICES[id].label })),
   };
   beginPhase(s, 'ROOM', k, now);
-  events.push({ type: 'PHASE_OPENED', phase: 'ROOM', step: k, phaseSeq: s.phaseSeq, needsGmScene: true });
+  const prepared = takePendingGm(s);
+  events.push({ type: 'PHASE_OPENED', phase: 'ROOM', step: k, phaseSeq: s.phaseSeq, needsGmScene: !prepared });
 }
 
-function openBoss(s, round, now, events) {
+function openBoss(s, round, now, events, intent = null) {
   const rng = makeRng(s);
   const n = s.players.length;
   if (!s.boss) {
@@ -291,7 +302,7 @@ function openBoss(s, round, now, events) {
     s.boss = { name: BOSS.name, hp: maxHp, maxHp, atk: BOSS.atkBase + BOSS.atkPerPlayer * n, def: BOSS.def, enraged: false, intent: null, adds: 0 };
   }
   const intents = Object.keys(BOSS_INTENTS).filter((i) => i !== s.boss.intent);
-  s.boss.intent = rng.pick(intents);
+  s.boss.intent = intent && BOSS_INTENTS[intent] ? intent : rng.pick(intents);
   for (const p of s.players) if (p.hp <= 0) p.hp = Math.round(p.maxHp * BOSS.reviveHpPct);
   s.boss.adds = ADDS.count(n);
   const it = BOSS_INTENTS[s.boss.intent];
@@ -301,11 +312,26 @@ function openBoss(s, round, now, events) {
     modifier: 'MOD_NONE', roast: s.scene?.roast ?? null, choices: [],
   };
   beginPhase(s, 'BOSS', round, now);
-  events.push({ type: 'PHASE_OPENED', phase: 'BOSS', step: round, phaseSeq: s.phaseSeq, intent: s.boss.intent, needsGmScene: true });
+  const prepared = takePendingGm(s);
+  events.push({ type: 'PHASE_OPENED', phase: 'BOSS', step: round, phaseSeq: s.phaseSeq, intent: s.boss.intent, needsGmScene: !prepared });
+}
+
+/** Сцена, которую GM приготовил в перерыве. Без неё остаётся запасная сцена, а бот попросит GM как раньше. */
+function takePendingGm(s) {
+  const g = s.pendingGm;
+  s.pendingGm = null;
+  if (!g) return false;
+  applyGmScene(s, { ...g, roast: null }); // подкол по итогу уже показан на доске в перерыве
+  return true;
 }
 
 /** Перерыв между раундами: игроки видят итог, новая фаза откроется по таймеру или когда нажмут «Дальше» все. */
 function enterIntermission(s, next, now, events) {
+  if (next.phase === 'BOSS') { // намерение босса известно заранее: GM успеет написать под него сцену
+    const rng = makeRng(s);
+    next = { ...next, intent: rng.pick(Object.keys(BOSS_INTENTS).filter((i) => i !== s.boss?.intent)) };
+  }
+  s.pendingGm = null;
   s.phase = 'INTERMISSION'; s.next = next; s.phaseSeq++;
   s.phaseStartedAt = now; s.deadline = now + (MODES[s.mode].pauseMs ?? 10e3);
   for (const p of s.players) { p.acted = false; p.vote = null; p.roomAct = null; p.skill = null; p.target = 'BOSS'; }
@@ -315,7 +341,7 @@ function enterIntermission(s, next, now, events) {
 function openNext(s, now, events) {
   const n = s.next;
   s.next = null;
-  if (n?.phase === 'BOSS') openBoss(s, n.step, now, events);
+  if (n?.phase === 'BOSS') openBoss(s, n.step, now, events, n.intent);
   else openRoom(s, n?.step ?? 1, now, events);
 }
 
@@ -544,6 +570,7 @@ export function validateGmScene(scene, phase) {
     roast: str(scene.roast, GM_LIMITS.roast),
     modifier: scene.modifier_id ?? null,
     choices: null,
+    voice: scene.voice === 'llm' ? 'llm' : 'fallback', // от LLM или из запасного набора: нужно доске и логу
   };
   if (!out.title || !out.text) return { ok: false, reason: 'missing_text' };
   if (out.modifier != null && !MODIFIERS[out.modifier]) return { ok: false, reason: 'bad_modifier' };
@@ -559,6 +586,7 @@ export function validateGmScene(scene, phase) {
 function applyGmScene(s, g) {
   const sc = s.scene;
   sc.source = 'gm';
+  sc.voice = g.voice ?? 'fallback';
   sc.title = g.title; sc.text = g.text;
   if (g.sceneId) sc.gmSceneId = g.sceneId;
   if (g.roast) sc.roast = g.roast;

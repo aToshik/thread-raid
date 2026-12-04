@@ -28,12 +28,12 @@ export function renderBoardHtml(vm, opts = {}) {
   // Сначала итог прошлой фазы, потом сцена (атмосфера курсивом), системная строка в самом низу
   // итог раунда уходит отдельной карточкой (см. phaseBanner в bot.js); на доске остаётся кнопка «📜 Итог»
   if (vm.last && (vm.phase === 'SUMMARY' || vm.phase === 'INTERMISSION')) {
-    const roast = vm.roast ? `\n🎙 <i>${esc(vm.roast)}</i>` : '';
+    const roast = vm.roast ? `\n🎙 ${vm.voice === 'llm' ? '<b>Мастер:</b> ' : ''}<i>${esc(vm.roast)}</i>` : '';
     L.push(`<blockquote expandable><b>📜 ${esc(vm.last.title)}</b>\n${vm.last.lines.map(esc).join('\n')}${roast}</blockquote>`);
   }
   L.push(`<b>${esc(vm.header.title)}</b>`);
   if (vm.scene && vm.phase !== 'SUMMARY') {
-    L.push(`<i>${esc(vm.scene.text)}</i>`);
+    L.push(`${vm.scene.voice === 'llm' ? '🎙 <b>Мастер:</b> ' : ''}<i>${esc(vm.scene.text)}</i>`);
     if (vm.scene.modifier.id !== 'MOD_NONE') L.push(`${vm.scene.modifier.icon ?? '🌀'} <b>${esc(vm.scene.modifier.label)}</b>: ${esc(vm.scene.modifier.desc)}`);
   }
   if (vm.boss) {
