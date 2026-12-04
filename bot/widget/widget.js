@@ -23,7 +23,7 @@ function enums() {
 }
 
 const CSS = `*{box-sizing:border-box;margin:0}body{font:var(--tg-text-font-size,14px)/1.35 system-ui,sans-serif;color:var(--tg-theme-text-color,#111);background:var(--tg-theme-bg-color,#fff);padding:10px}
-h1{font-size:15px}.s{color:var(--tg-theme-hint-color,#888);font-size:12px}.c{margin:6px 0}.m{font-size:12px;font-style:italic;margin:4px 0}.x{font-style:italic;padding-left:8px;border-left:3px solid var(--tg-theme-hint-color,#aaa)}.md{font-size:12px;margin:4px 0}.pv{font-size:12px;padding:6px 8px;margin:4px 0 8px;border-radius:8px;background:var(--tg-theme-secondary-bg-color,#f2f2f2)}.ft{margin-top:8px;font-size:11px;color:var(--tg-theme-hint-color,#888)}
+h1{font-size:15px}.s{color:var(--tg-theme-hint-color,#888);font-size:12px}.c{margin:6px 0}.m{font-size:12px;font-style:italic;margin:4px 0}.x{font-style:italic;padding-left:8px;border-left:3px solid var(--tg-theme-hint-color,#aaa)}.md{font-size:12px;margin:4px 0}.pv{font-size:12px;padding:6px 8px;margin:4px 0 8px;border-radius:8px;background:var(--tg-theme-secondary-bg-color,#f2f2f2)}.hn{font-size:11px;color:var(--tg-theme-hint-color,#888);margin-top:4px;line-height:1.3}.ft{margin-top:8px;font-size:11px;color:var(--tg-theme-hint-color,#888)}
 .r{display:flex;align-items:center;gap:6px;margin:3px 0;font-size:13px}.n{flex:0 0 34%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .b{flex:1;height:7px;border-radius:4px;background:var(--tg-theme-secondary-bg-color,#eee);overflow:hidden}.b i{display:block;height:100%;background:#3c9}
 .boss i{background:#e54}.me{font-weight:600}.w{flex-basis:50%}.q{margin-top:2px}.g{display:flex;flex-wrap:wrap;gap:5px;margin-top:6px}
@@ -61,6 +61,7 @@ if(cd.p<3&&(me>=0||cd.p===2)){E.P.forEach(function(p,i){q.push(btn(p[1]+' '+p[2]
 if(cd.p===2)q.push(btn('✅ Оставить стойку','R',1));
 if(g.length)o.push('<div class="g">'+g.join('')+'</div>');
 if(q.length)o.push('<div class="s c">'+(cd.p===2?'Твой ход: выбери стойку':'Твоя стойка:')+'</div><div class="g q">'+q.join('')+'</div>');
+if(q.length)o.push('<div class="hn">'+E.P.map(function(p){return p[1]+' '+h(p[2])+': '+h(p[3])}).join('<br>')+'</div>');
 o.push('<div class="ft">'+ft+(cd.p===3?' · новый рейд: /raid':'')+'</div>');
 el.innerHTML=o.join('');
 Array.prototype.forEach.call(el.querySelectorAll('button'),function(b){if(!W||W.isPreview)b.disabled=true;b.onclick=function(){send(cd,b.getAttribute('data-c'))}});
@@ -74,7 +75,7 @@ export function buildWidgetHtml() {
   return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>${CSS.replace(/\n/g, '')}</style></head><body><div id="app"></div><div id="t"></div><script>${js}</script></body></html>`;
 }
 
-export const WIDGET_SIZE = { height: 520 };
+export const WIDGET_SIZE = { height: 600 }; // максимум Telegram, контент без прокрутки
 
 /**
  * Тексты для public_data. Режем по приоритету, пока не влезет в 1024 байта:

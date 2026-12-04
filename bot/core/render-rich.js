@@ -40,6 +40,11 @@ function partyTable(vm) {
   return `<table compact>${head}${rows.join('')}</table>`;
 }
 
+/** Стойки как бафы: что даёт и чем платишь. */
+function stanceList() {
+  return `<ul>${Object.values(content.PRESETS).map((x) => `<li>${x.emoji} <b>${esc(x.label)}</b>: ${esc(x.hint)}</li>`).join('')}</ul>`;
+}
+
 /** @returns {string} html для rich_message */
 export function renderBoardRich(vm, opts = {}) {
   const out = [];
@@ -73,7 +78,10 @@ export function renderBoardRich(vm, opts = {}) {
     out.push(p('<b>Куда идём?</b>'));
     out.push(`<ul>${vm.vote.options.map((o) => `<li><b>${o.key} · ${esc(o.label)}</b>: ${esc(o.hint)}</li>`).join('')}</ul>`);
   }
-  if (vm.phase === 'BOSS') out.push(p('<b>Твой ход:</b> выбери стойку или оставь текущую'));
+  if (vm.phase === 'BOSS' || vm.phase === 'LOBBY') {
+    out.push(p(vm.phase === 'BOSS' ? '<b>Твой ход:</b> выбери стойку или оставь текущую' : '<b>Стойки</b> (меняются в любой момент кнопкой «⚙️ Мой герой»):'));
+    out.push(stanceList());
+  }
   if ((vm.buffs.bossDmgPct || vm.buffs.bossHpPct) && vm.phase !== 'SUMMARY') {
     const b = [];
     if (vm.buffs.bossDmgPct) b.push(`урон по боссу +${vm.buffs.bossDmgPct}%`);
