@@ -1,6 +1,7 @@
 // Проверка контента: ловит опечатки в реестрах до запуска игры. Запускается в тестах (npm test)
 // и вручную: node -e "import('./src/content-check.js').then(m=>console.log(m.validateContent()))"
 import * as C from './content.js';
+import { ARCS, ARC_LIMITS } from './arcs.js';
 
 const isFrac = (v) => typeof v === 'number' && Number.isFinite(v) && Math.abs(v) <= 2;
 
@@ -50,5 +51,38 @@ export function validateContent() {
   }
   for (const id of Object.keys(C.SECRET_PATHS)) if (!ids.has(id)) errs.push(`SECRET_PATHS.${id}: нет такой сцены`);
   for (const [id, m] of Object.entries(C.MODIFIERS)) if (!m.label || !m.effects) errs.push(`MODIFIERS.${id}: нужны label и effects`);
+  validateArcs(errs, actionIds);
   return errs;
+}
+
+function validateArcs(errs, actionIds) {
+  const txt = (v, where, max = ARC_LIMITS.text) => {
+    if (typeof v !== 'string' || !v.trim()) errs.push(`${where}: нужен текст`);
+    else if (v.length > max) errs.push(`${where}: ${v.length} символов, лимит ${max}`);
+  };
+  for (const [id, a] of Object.entries(ARCS)) {
+    const w = `ARCS.${id}`;
+    if (!/^[A-Z_]{2,16}$/.test(id)) errs.push(`${w}: id только A-Z и _`);
+    txt(a.title, `${w}.title`, ARC_LIMITS.title);
+    txt(a.hook, `${w}.hook`);
+    txt(a.boss?.name, `${w}.boss.name`, 24);
+    txt(a.boss?.adds, `${w}.boss.adds`, 24);
+    if (!a.boss?.emoji) errs.push(`${w}.boss.emoji: нужен`);
+    txt(a.boss?.motive, `${w}.boss.motive`);
+    for (const i of Object.keys(C.BOSS_INTENTS)) txt(a.boss?.omens?.[i], `${w}.boss.omens.${i}`);
+    if (!Array.isArray(a.beats) || a.beats.length !== C.LIMITS.rooms) errs.push(`${w}.beats: нужно ровно ${C.LIMITS.rooms}`);
+    (a.beats ?? []).forEach((b, i) => {
+      const bw = `${w}.beats[${i}]`;
+      if (!C.ENEMIES[b.enemy]) errs.push(`${bw}: нет врага ${b.enemy}`);
+      if (!C.MODIFIERS[b.modifier]) errs.push(`${bw}: нет модификатора ${b.modifier}`);
+      if (b.modifier === 'MOD_BOSS_RAGE') errs.push(`${bw}: MOD_BOSS_RAGE только для босса`);
+      txt(b.title, `${bw}.title`, ARC_LIMITS.title);
+      for (const f of ['text', 'win', 'found', 'loss']) txt(b[f], `${bw}.${f}`);
+      if (!b.secret?.when || !b.secret.label || b.secret.label.length > 40) errs.push(`${bw}.secret: нужны when и label до 40 символов`);
+      (b.secret?.effects ?? []).forEach((e, j) => checkEffect(e, `${bw}.secret.effects[${j}]`, errs, actionIds));
+    });
+    const sortie = a.sortie ?? [];
+    if (sortie.length < 2 || sortie.some((x) => !a.beats?.[x])) errs.push(`${w}.sortie: минимум 2 существующих бита`);
+    for (const k of ['win', 'winTrue', 'loss']) txt(a.ending?.[k], `${w}.ending.${k}`);
+  }
 }

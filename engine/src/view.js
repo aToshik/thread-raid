@@ -1,6 +1,7 @@
 // Слой представления. Движок ничего не знает о Telegram: отсюда выходит BoardViewModel,
 // а рендереры (rich-сообщение, HTML-виджет, простой текст) превращают его в конкретный формат.
 import { ARCHETYPES, PRESETS, MODIFIERS, CHOICES, BOSS_INTENTS, LIMITS, SKILLS, TARGETS, ADDS, ROOM_ACTIONS, SECRET_PATHS } from './content.js';
+import { arcSecret, arcOmen, beatLine, ARCS } from './arcs.js';
 import { encodeButton, utf8Bytes } from './protocol.js';
 
 const pct = (a, b) => (b > 0 ? Math.max(0, Math.min(100, Math.round((a / b) * 100))) : 0);
@@ -39,6 +40,11 @@ function lastResultView(s) {
     for (const g of r.global_effects ?? []) if (g.label && g.op !== 'reward_add') lines.push(`⚠️ ${g.label}`);
     if (r.outcome === 'WIN') lines.push(r.reward_boss_dmg > 0 ? `Комната зачищена. Трофей: +${Math.round(r.reward_boss_dmg * 100)}% урона по боссу` : 'Комната зачищена');
     else lines.push('Отряд отступил. Босс стал крепче: +10% HP');
+    // сюжетный бит: что случилось в комнате и, перед боссом, чего он хочет
+    const beat = beatLine(r.scene_id, r);
+    if (beat) lines.push(`📖 ${beat}`);
+    const arc = ARCS[s.arc?.id];
+    if (arc && r.step >= (s.rooms ?? LIMITS.rooms)) lines.push(`${arc.boss.emoji} ${arc.boss.name}: ${arc.boss.motive}`);
   } else {
     lines.push(`Босс: ${r.boss.hp_before} → ${r.boss.hp_after} HP${r.boss.enraged ? ' · в ярости' : ''}`);
     if (r.boss.adds) {
@@ -59,6 +65,7 @@ function lastResultView(s) {
     if (f.downed) bits.push('без сил');
     lines.push(`${ARCHETYPES[f.archetype].emoji} ${name(f.user_id)}: ${bits.join(', ')}`);
   }
+  if (r.phase === 'BOSS' && s.phase === 'SUMMARY' && s.summary?.story?.ending) lines.push(`📖 ${s.summary.story.ending}`);
   const title = r.phase === 'ROOM'
     ? `Итог комнаты ${r.step}: ${r.outcome === 'WIN' ? 'победа' : 'провал'}`
     : `Итог раунда ${r.step}: ${r.outcome === 'WIN' ? 'босс повержен' : 'босс держится'}`;
@@ -93,15 +100,16 @@ export function buildBoardViewModel(s) {
       ? (() => {
         const it = s.boss.intent ? BOSS_INTENTS[s.boss.intent] : null;
         return {
-          name: s.boss.name, emoji: '💀', hp: s.boss.hp, maxHp: s.boss.maxHp, pct: pct(s.boss.hp, s.boss.maxHp), enraged: s.boss.enraged,
-          intent: it && s.phase === 'BOSS' ? { id: s.boss.intent, label: it.label, omen: it.omen } : null,
-          adds: s.phase === 'BOSS' && s.boss.adds ? { count: s.boss.adds, name: ADDS.name, hp: ADDS.hp, maxHp: ADDS.hp, shield: '−15%' } : null,
+          name: s.boss.name, emoji: s.boss.emoji ?? '💀', hp: s.boss.hp, maxHp: s.boss.maxHp, pct: pct(s.boss.hp, s.boss.maxHp), enraged: s.boss.enraged,
+          intent: it && s.phase === 'BOSS' ? { id: s.boss.intent, label: it.label, omen: arcOmen(s.arc, s.boss.intent) ?? it.omen } : null,
+          adds: s.phase === 'BOSS' && s.boss.adds ? { count: s.boss.adds, name: s.boss.addsName ?? ADDS.name, hp: ADDS.hp, maxHp: ADDS.hp, shield: '−15%' } : null,
         };
       })()
       : null,
     party: s.players.map((p) => partyRow(s, p)),
-    vote: s.phase === 'ROOM' ? { options: roomOptions(), secret: !!SECRET_PATHS[sc.sceneId] } : null,
+    vote: s.phase === 'ROOM' ? { options: roomOptions(), secret: !!(arcSecret(sc.sceneId) ?? SECRET_PATHS[sc.sceneId]) } : null,
     buffs: { bossDmgPct: Math.round(s.buffs.bossDmg * 100), bossHpPct: Math.round(s.buffs.bossHpPct * 100) },
+    story: ARCS[s.arc?.id] ? { title: ARCS[s.arc.id].title, hook: ARCS[s.arc.id].hook } : null,
     last: lastResultView(s),
     roast: sc?.roast ?? s.lastResult?.roast ?? null,
     summary: s.summary,
@@ -183,7 +191,7 @@ export function buildPersonalViewModel(s, userId) {
     lines.push('После приёма он отдыхает раунд: решай, тратить сейчас или поберечь.');
     lines.push('', `Цель: ${TARGETS[me.target].emoji} ${TARGETS[me.target].label}`);
     for (const t of Object.values(TARGETS)) lines.push(`${t.emoji} ${t.label}: ${t.desc}`);
-    if (s.boss?.adds) lines.push(`Сейчас рядом с боссом: ${s.boss.adds} × ${ADDS.name}.`);
+    if (s.boss?.adds) lines.push(`Сейчас рядом с боссом: ${s.boss.adds} × ${s.boss.addsName ?? ADDS.name}.`);
   }
   const buttons = [];
   if (s.phase !== 'SUMMARY') {

@@ -120,6 +120,8 @@ export function buildGMInput(report, ctx = {}) {
     allowed_choices: allowedChoices,
     recent_titles: (ctx.recent_titles || []).slice(-6),
   };
+  // Сюжет рейда: арка, что уже было, цель текущего бита (см. engine/src/arcs.js storyContext)
+  if (ctx.story && ctx.story.beat) input.story = ctx.story;
   const seed = [ctx.match_id || 'm', ctx.phaseSeq ?? '', next.phase, next.step ?? '', next.intent ?? ''].join(':');
   return { input, tokens, facts, seed, recent_scene_ids: ctx.recent_scene_ids || [] };
 }
@@ -153,6 +155,19 @@ export function fallbackRoast(req) {
 }
 
 function fallbackScene(req) {
+  const beat = req.input.story && req.input.story.beat;
+  if (beat && beat.text) {
+    // Запасной текст на каждый сюжетный бит: берём сцену из арки, а не общий пул
+    const mod = req.input.allowed_modifiers.includes(beat.modifier) ? beat.modifier : pick(req.input.allowed_modifiers, req.seed, 'mod');
+    return {
+      scene_id: `arc_${req.input.story.arc_id}`,
+      title: beat.title,
+      text: beat.text,
+      modifier_id: mod || 'MOD_NONE',
+      ...fallbackRoast(req),
+      choices: req.input.next.phase === 'ROOM' ? fallbackChoices(req, {}) : [],
+    };
+  }
   const fb = pickFallbackScene(req);
   const mod = req.input.allowed_modifiers.includes(fb.modifier_id) ? fb.modifier_id : pick(req.input.allowed_modifiers, req.seed, 'mod');
   return {
@@ -354,17 +369,25 @@ export function renderChronicle(reports, ctx = {}) {
   const name = (uid) => fit(clean(ctx.names && ctx.names[uid]) || 'Кто-то', LIMITS.name);
   const fill = (s, v) => s.replace(/\{(\w+)\}/g, (_, k) => (v[k] ?? ''));
 
+  const story = ctx.story && ctx.story.title ? ctx.story : null;
   const lines = [fill(T.header, { boss })];
   const outcomeLines = { WIN: T.outcome_win, LOSS: T.outcome_loss, CANCELLED: T.outcome_cancelled }[outcome];
-  lines.push(fill(pick(outcomeLines, seed, 'outcome'), { boss }));
+  if (story && outcome !== 'CANCELLED') {
+    // сюжет вместо общей фразы об итоге: название, как шла история, финал
+    lines.push(`📖 «${story.title}»`);
+    for (const l of story.lines || []) lines.push(`• ${l}`);
+    if (story.ending) lines.push(story.ending);
+  } else {
+    lines.push(fill(pick(outcomeLines, seed, 'outcome'), { boss }));
+  }
   if (st.mvp) lines.push(fill(T.mvp_damage, { name: name(st.mvp.user_id), value: st.mvp.dmg }));
   if (st.healer) lines.push(fill(T.top_heal, { name: name(st.healer.user_id), value: st.healer.heal }));
   if (st.tank && st.list.length > 1) lines.push(fill(T.top_tank, { name: name(st.tank.user_id), value: st.tank.taken }));
   lines.push(st.downs === 0 ? T.downs_none : fill(T.downs_some, { n: st.downs }));
   if (st.bossRounds) lines.push(fill(T.counters, { n: st.countered, total: st.bossRounds }));
   if (st.route.length) lines.push(fill(T.route, { route: st.route.join(' → ') }));
-  const epi = ctx.epilogue || pick(EPILOGUE_TEMPLATES[outcome] || EPILOGUE_TEMPLATES.LOSS, seed, 'epi');
-  lines.push('', epi);
+  const epi = ctx.epilogue || (story && story.ending ? '' : pick(EPILOGUE_TEMPLATES[outcome] || EPILOGUE_TEMPLATES.LOSS, seed, 'epi'));
+  if (epi) lines.push('', epi);
   return lines.join('\n');
 }
 
@@ -381,6 +404,7 @@ export async function getEpilogue(reports, ctx = {}, opts = {}) {
     players: st.list.filter((s) => by[s.user_id]).map((s) => ({ p: by[s.user_id], dmg: s.dmg, heal: s.heal, taken: s.taken, downs: s.downs })),
     route: st.route,
     boss_intents_countered: `${st.countered}/${st.bossRounds}`,
+    ...(ctx.story ? { story: { title: ctx.story.title, ending: ctx.story.ending, boss_motive: ctx.story.motive } } : {}),
   };
   const fallback = pick(EPILOGUE_TEMPLATES[outcome] || EPILOGUE_TEMPLATES.LOSS, (ctx.match_id || 'm') + ':summary', 'epi');
   if (opts.disabled) return { epilogue: fallback, source: 'fallback' };
