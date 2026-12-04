@@ -1,0 +1,174 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { deflateSync } from 'node:zlib';
+import { createBot } from '../core/bot.js';
+import { createMemoryStore } from '../core/memory-store.js';
+import { buildWidgetHtml, buildWidgetPublicData, buildWidgetChatData } from '../widget/widget.js';
+import { createMatch, reduce, buildBoardViewModel, utf8Bytes } from '../../engine/src/index.js';
+
+const CHAT = -100500;
+const users = [{ id: 11, first_name: 'Аня' }, { id: 22, first_name: 'Борис' }];
+
+function harness({ fail = {} } = {}) {
+  let t = Date.UTC(2026, 11, 4, 12, 0, 0);
+  let msgId = 100;
+  const calls = [];
+  const api = async (method, params) => {
+    calls.push({ method, params });
+    if (fail[method]) return { ok: false, error_code: fail[method], description: 'Bad Request: INPUT_MEDIA_WIDGET_NOT_ALLOWED' };
+    if (/^send/.test(method)) return { ok: true, result: { message_id: ++msgId, chat: { id: params.chat_id } } };
+    return { ok: true, result: true };
+  };
+  const store = createMemoryStore();
+  const logs = [];
+  const bot = createBot({ api, store, now: () => t, log: (e) => logs.push(e), botUsername: 'threadraid_gm_bot' });
+  let upd = 0;
+  const msg = (from, text) => bot.handleUpdate({ update_id: ++upd, message: { message_id: ++msgId, from, chat: { id: CHAT, type: 'group' }, text } });
+  const lastBoard = () => [...calls].reverse().find((c) => c.method === 'sendRichMessage' || c.method === 'sendMessage' && c.params.reply_markup || c.method === 'editMessageText');
+  const buttons = () => {
+    const html = lastBoard().params.rich_message?.html ?? '';
+    return [...html.matchAll(/data="([^"]+)">([^<]+)</g)].map((m) => ({ data: m[1].replace(/&amp;/g, '&'), text: m[2] }));
+  };
+  const click = (from, matcher, extra = {}) => {
+    const b = buttons().find((x) => matcher.test(x.text));
+    assert.ok(b, `нет кнопки ${matcher}: ${buttons().map((x) => x.text).join(', ')}`);
+    return bot.handleUpdate({ update_id: ++upd, callback_query: { id: `cb${upd}`, from, data: b.data, message: { message_id: msgId, chat: { id: CHAT }, ...extra } } });
+  };
+  const row = async () => store.get(CHAT);
+  return { bot, calls, logs, msg, click, buttons, row, store, advance: (ms) => { t += ms; }, now: () => t };
+}
+
+test('полный рейд вдвоём: виджет отклонён, доска падает на rich, рейд доходит до хроники', async () => {
+  const h = harness({ fail: { sendWidget: 400 } });
+  await h.msg(users[0], '/raid@threadraid_gm_bot');
+  assert.ok(h.calls.some((c) => c.method === 'sendWidget'), 'сначала пробуем виджет');
+  assert.equal((await h.row()).board.mode, 'rich');
+
+  await h.click(users[0], /Клинок/);
+  await h.click(users[1], /Страж/);
+  // правки внутри фазы дебаунсятся: доску догоняет sweep
+  h.advance(5000); await h.bot.sweep();
+  assert.equal((await h.row()).state.players.length, 2);
+  await h.click(users[0], /Старт/);
+  let r = await h.row();
+  assert.equal(r.state.phase, 'ROOM');
+  assert.equal(r.state.scene.source, 'gm', 'сцена от GM (запасной пул без ключа)');
+
+  // 3 комнаты: оба голосуют, фаза закрывается досрочно
+  for (let k = 1; k <= 3; k++) {
+    await h.click(users[0], /^A:/);
+    await h.click(users[1], /^B:/);
+    r = await h.row();
+    assert.equal(r.state.history.length, k);
+  }
+  assert.equal(r.state.phase, 'BOSS');
+  // босс: один выбирает пресет, второй молчит, раунд закрывает дедлайн через sweep
+  while ((await h.row()).state.phase === 'BOSS') {
+    await h.click(users[0], /Оборона/);
+    h.advance(3 * 60e3 + 1000);
+    await h.bot.sweep();
+  }
+  r = await h.row();
+  assert.equal(r.state.phase, 'SUMMARY');
+  assert.ok(['VICTORY', 'DEFEAT'].includes(r.state.outcome));
+  const chronicle = h.calls.find((c) => c.method === 'sendMessage' && String(c.params.text).startsWith('📜'));
+  assert.ok(chronicle, 'хроника отправлена');
+  assert.ok(h.calls.filter((c) => c.method === 'deleteMessage').length >= 6, 'старые доски удаляются при смене фазы');
+});
+
+test('кнопки отвечают нажавшему, ошибки движка уходят в answerCallbackQuery', async () => {
+  const h = harness({ fail: { sendWidget: 400 } });
+  await h.msg(users[0], '/raid');
+  await h.click(users[1], /Старт/);
+  const ans = h.calls.filter((c) => c.method === 'answerCallbackQuery').pop();
+  assert.match(ans.params.text, /лидер/);
+});
+
+test('личное меню уходит эфемерным сообщением, клик в нём правит его же', async () => {
+  const h = harness({ fail: { sendWidget: 400 } });
+  await h.msg(users[0], '/raid');
+  await h.click(users[0], /Искра/);
+  await h.click(users[0], /Мой пресет/);
+  const eph = h.calls.filter((c) => c.method === 'sendMessage' && c.params.ephemeral_message_parameters).pop();
+  assert.equal(eph.params.ephemeral_message_parameters.receiver_user_id, users[0].id);
+  const presetBtn = eph.params.reply_markup.inline_keyboard[0].find((b) => /Натиск/.test(b.text));
+  await h.bot.handleUpdate({ update_id: 999, callback_query: { id: 'x', from: users[0], data: presetBtn.callback_data, message: { message_id: 0, ephemeral_message_id: 77, chat: { id: CHAT } } } });
+  assert.equal((await h.row()).state.players[0].preset, 'AGGRO');
+  const edit = h.calls.find((c) => c.method === 'editEphemeralMessageText');
+  assert.equal(edit.params.ephemeral_message_id, 77);
+});
+
+test('лобби без игроков отменяется по дедлайну, повторный /raid создаёт новый рейд', async () => {
+  const h = harness({ fail: { sendWidget: 400 } });
+  await h.msg(users[0], '/raid');
+  h.advance(5 * 60e3 + 1);
+  await h.bot.sweep();
+  assert.equal((await h.row()).state.outcome, 'CANCELLED');
+  await h.msg(users[1], '/raid');
+  const r = await h.row();
+  assert.equal(r.state.phase, 'LOBBY');
+  assert.equal(r.state.leaderId, String(users[1].id));
+  assert.equal(r.board.mode, 'rich');
+  assert.equal(h.calls.filter((c) => c.method === 'sendWidget').length, 2, 'на новом рейде виджет пробуется снова');
+});
+
+test('429 на правке откладывает доску, sweep её догоняет', async () => {
+  const h = harness({ fail: { sendWidget: 400 } });
+  await h.msg(users[0], '/raid');
+  h.advance(5000);
+  await h.click(users[0], /Клинок/); // правка сразу (пауза прошла)
+  const edits = () => h.calls.filter((c) => c.method === 'editMessageText').length;
+  assert.equal(edits(), 1);
+  await h.click(users[1], /Страж/); // слишком рано: только помечаем
+  assert.equal(edits(), 1);
+  h.advance(4000);
+  await h.bot.sweep();
+  assert.equal(edits(), 2);
+});
+
+test('если виджет принят, доска живёт в виджете и обновляется editMessageWidgetData; клики приходят widget_query', async () => {
+  const h = harness();
+  await h.msg(users[0], '/raid');
+  const r0 = await h.row();
+  assert.equal(r0.board.mode, 'widget');
+  const send = h.calls.find((c) => c.method === 'sendWidget');
+  assert.ok(send.params.allow_queries);
+  const data = `t1|${r0.state.short}|${r0.state.phaseSeq}|JB`;
+  await h.bot.handleUpdate({ update_id: 1, widget_query: { id: 'w1', from: users[0], chat: { id: CHAT }, data } });
+  const ans = h.calls.find((c) => c.method === 'answerWidgetQuery');
+  assert.match(ans.params.data, /Клинок/);
+  h.advance(5000); await h.bot.sweep();
+  const ed = h.calls.find((c) => c.method === 'editMessageWidgetData');
+  assert.ok(ed && JSON.parse(ed.params.chat_data).h.length === 1);
+});
+
+test('HTML виджета укладывается в лимиты Telegram и рисует все фазы без ошибок', () => {
+  const html = buildWidgetHtml();
+  assert.ok(utf8Bytes(html) <= 32768);
+  const z = deflateSync(Buffer.from(html), { level: 9 }).length;
+  assert.ok(z <= 4096, `после zlib ${z} байт`);
+  assert.ok(!html.includes('\u0000'));
+
+  const script = html.match(/<script>([\s\S]*)<\/script>/)[1];
+  // Состояния всех фаз из настоящего движка
+  let s = createMatch({ matchId: 'w', leaderId: '1', now: 0 });
+  const states = [s];
+  for (const [uid, arch] of [['1', 'BLADE'], ['2', 'SPARK'], ['3', 'GUARD']]) s = reduce(s, { type: 'JOIN', userId: uid, name: `Игрок с длинным именем ${uid}`, arch }, 1).state;
+  states.push(s);
+  s = reduce(s, { type: 'START', userId: '1' }, 2).state; states.push(s);
+  let t = 3;
+  while (s.phase !== 'SUMMARY') { s = reduce(s, { type: 'READY', userId: '1' }, t).state; for (const u of ['1', '2', '3']) s = reduce(s, s.phase === 'ROOM' ? { type: 'VOTE', userId: u, choice: 'A' } : { type: 'READY', userId: u }, t++).state; states.push(s); }
+
+  for (const st of states) {
+    const vm = buildBoardViewModel(st);
+    const pd = buildWidgetPublicData(st, vm);
+    assert.ok(utf8Bytes(pd) <= 1024, `public_data ${utf8Bytes(pd)}`);
+    const app = { innerHTML: '', querySelectorAll: () => [] };
+    const doc = { getElementById: (id) => (id === 'app' ? app : { style: {} }) };
+    const W = { chatData: buildWidgetChatData(st), publicData: pd, viewer: { id: 2 }, onEvent() {}, ready() {}, request: async () => ({ result: 'ok' }) };
+    new Function('window', 'document', 'setTimeout', 'clearTimeout', script)({ TelegramWidget: W }, doc, () => 0, () => {});
+    assert.ok(app.innerHTML.includes('<h1>'), `фаза ${st.phase}`);
+    if (st.phase === 'ROOM') assert.match(app.innerHTML, /data-c="VA"/);
+    if (st.phase === 'BOSS') assert.match(app.innerHTML, /Контр/);
+  }
+});

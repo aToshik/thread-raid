@@ -1,0 +1,11 @@
+{
+  "name": "thread-raid-bot",
+  "private": true,
+  "type": "module",
+  "description": "Бот ThreadRaid: ядро без зависимостей + адаптер long polling для Mac",
+  "scripts": {
+    "start": "node adapters/mac/run.mjs",
+    "test": "node --test test/*.test.js"
+  },
+  "engines": { "node": ">=22.5" }
+}
