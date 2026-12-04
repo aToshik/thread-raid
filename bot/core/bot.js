@@ -69,7 +69,8 @@ const ACK = {
   START: () => 'Рейд начинается!',
   CANCEL: () => 'Рейд отменён',
   PRESET: (a) => { const x = content.PRESETS[a.preset]; return `Стойка ${x.emoji} ${x.label}: ${x.desc} (${x.hint})`; },
-  VOTE: (a) => `Голос за ${a.choice} принят`,
+  VOTE: () => 'Выбор принят',
+  ROOM_ACT: (a) => { const x = content.ROOM_ACTIONS[a.act]; return `Ты: ${x.emoji} ${x.label}`; },
   READY: () => 'Готов! Ждём остальных',
   SKILL: (a) => {
     if (a.slot === '0') return 'Приём не берёшь в этом раунде';
@@ -523,7 +524,7 @@ export function createBot(deps) {
   function trackMeta(row, events) {
     const m = row.meta;
     for (const e of events) {
-      if (e.type === 'VOTED' && !m.voters.includes(e.userId)) m.voters.push(e.userId);
+      if ((e.type === 'VOTED' || e.type === 'ROOM_ACTED') && !m.voters.includes(e.userId)) m.voters.push(e.userId);
       if (e.type === 'ROOM_RESOLVED') { m.lastVoters = m.voters; m.voters = []; }
       if (e.type === 'BOSS_ROUND_RESOLVED') { m.lastVoters = []; m.voters = []; }
     }

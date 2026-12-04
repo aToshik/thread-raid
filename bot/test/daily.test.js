@@ -66,6 +66,7 @@ function harness() {
   const bot = createBot({ api, store, now: () => t, botUsername: 'tr_bot', config: { chatBudget: 100 } });
   let upd = 0;
   const msg = (from, text) => bot.handleUpdate({ update_id: ++upd, message: { message_id: ++msgId, from, chat: { id: CHAT, type: 'group' }, text } });
+  const act = async (from, id) => { const s = (await store.get(CHAT)).state; return bot.handleUpdate({ update_id: ++upd, callback_query: { id: `a${upd}`, from, data: `t1|${s.short}|${s.phaseSeq}|O${id}`, message: { message_id: msgId, chat: { id: CHAT } } } }); };
   const click = async (from, matcher) => {
     const html = [...calls].reverse().find((c) => c.params.rich_message || c.params.reply_markup)?.params;
     const raw = html.rich_message?.html ?? '';
@@ -73,7 +74,7 @@ function harness() {
     assert.ok(b, `нет кнопки ${matcher}`);
     return bot.handleUpdate({ update_id: ++upd, callback_query: { id: `cb${upd}`, from, data: b.data, message: { message_id: msgId, chat: { id: CHAT } } } });
   };
-  return { bot, calls, msg, click, store, row: () => store.get(CHAT), advance: (ms) => { t += ms; }, now: () => t, texts: () => calls.filter((c) => c.method === 'sendMessage').map((c) => c.params.text) };
+  return { act, bot, calls, msg, click, store, row: () => store.get(CHAT), advance: (ms) => { t += ms; }, now: () => t, texts: () => calls.filter((c) => c.method === 'sendMessage').map((c) => c.params.text) };
 }
 
 test('/daily запускает вылазку с общим сидом дня, второй раз в день не стартует', async () => {
@@ -98,7 +99,7 @@ test('полная вылазка: серия растёт, карточка б�
   let guard = 0;
   while ((await h.row()).state.phase !== 'SUMMARY' && guard++ < 30) {
     const s = (await h.row()).state;
-    if (s.phase === 'ROOM') { await h.click(A, /^A:/); await h.click(B, /^A:/); }
+    if (s.phase === 'ROOM') { await h.act(A, 'STRIKE'); await h.act(B, 'COVER'); }
     else { await h.bot.handleUpdate({ update_id: 1e6 + guard, callback_query: { id: `x${guard}`, from: A, data: `t1|${s.short}|${s.phaseSeq}|R`, message: { message_id: 1, chat: { id: CHAT } } } });
       await h.bot.handleUpdate({ update_id: 2e6 + guard, callback_query: { id: `y${guard}`, from: B, data: `t1|${s.short}|${s.phaseSeq}|R`, message: { message_id: 1, chat: { id: CHAT } } } }); }
     h.advance(6000); await h.bot.sweep();
@@ -144,7 +145,7 @@ test('AFK: пропустивший фазу получает один подк�
   await h.msg(A, '/daily');
   await h.click(A, /Воин/); await h.click(B, /Клирик/);
   await h.click(A, /Старт/);
-  await h.click(A, /^A:/); // Борис молчит
+  await h.act(A, 'STRIKE'); // Борис молчит
   h.advance(5 * 60e3); await h.bot.sweep(); await h.bot.sweep();
   const bait = h.texts().filter((x) => x?.startsWith('🎭'));
   assert.equal(bait.length, 1, 'ровно один подкол за фазу');

@@ -7,6 +7,7 @@ import {
 import { simulateFight } from '../src/combat.js';
 import { makeRng } from '../src/rng.js';
 
+const { ROOM_ACTIONS } = content;
 const T0 = Date.UTC(2026, 11, 4, 12, 0);
 const MIN = 60e3;
 const users = ['101', '102', '103', '104'];
@@ -138,7 +139,7 @@ test('полный цикл только по дедлайнам (никто н�
   }
   const rooms = s.history.filter((h) => h.phase === 'ROOM');
   assert.equal(rooms.length, 3);
-  assert.ok(rooms.every((r) => r.vote_reason === 'NO_VOTES' && r.by_deadline));
+  assert.ok(rooms.every((r) => r.no_actions && r.by_deadline));
 });
 
 test('детерминизм: одинаковый seed и действия дают одинаковый результат', () => {
@@ -177,20 +178,30 @@ test('отмена рейда лидером в любой фазе', () => {
 
 // ------------------------------------------------------------ правила фаз
 
-test('ничья в голосовании решается голосом лидера', () => {
+test('исход комнаты складывается из действий всех, а не из большинства', () => {
   let s = act(lobby(2), { type: 'START', userId: '101' }).state;
-  s = act(s, { type: 'VOTE', userId: '101', choice: 'B' }).state;
-  const r = act(s, { type: 'VOTE', userId: '102', choice: 'A' });
+  s = act(s, { type: 'ROOM_ACT', userId: '101', act: 'SCOUT' }).state;
+  const r = act(s, { type: 'ROOM_ACT', userId: '102', act: 'COVER' });
   const rep = r.events.find((e) => e.type === 'ROOM_RESOLVED').report;
-  assert.equal(rep.vote_reason, 'LEADER');
-  assert.equal(rep.choice_key, 'B');
+  assert.deepEqual(rep.actions, { 101: 'SCOUT', 102: 'COVER' });
+  assert.ok(rep.secret, 'разведка открыла тайный путь');
+  assert.ok(!rep.global_effects.some((g) => g.op === 'dmg_taken_mult'), 'прикрыли, штрафа нет');
+  assert.equal(rep.fighters.find((f) => f.user_id === '101').act, 'SCOUT');
 });
 
-test('голос можно поменять до закрытия фазы', () => {
+test('действие класса доступно только своему классу', () => {
+  let s = act(lobby(2), { type: 'START', userId: '101' }).state;
+  const arch = s.players[0].arch;
+  const other = Object.entries(ROOM_ACTIONS).find(([, a]) => a.classes && !a.classes.includes(arch))[0];
+  assert.equal(reduce(s, { type: 'ROOM_ACT', userId: '101', act: other }, T0).error.code, 'BAD_ARG');
+  assert.equal(reduce(s, { type: 'ROOM_ACT', userId: '101', act: 'НЕТ' }, T0).error.code, 'BAD_ARG');
+});
+
+test('действие можно поменять до закрытия фазы', () => {
   let s = act(lobby(3), { type: 'START', userId: '101' }).state;
-  s = act(s, { type: 'VOTE', userId: '101', choice: 'A' }).state;
-  s = act(s, { type: 'VOTE', userId: '101', choice: 'B' }).state;
-  assert.equal(s.players[0].vote, 'B');
+  s = act(s, { type: 'ROOM_ACT', userId: '101', act: 'STRIKE' }).state;
+  s = act(s, { type: 'ROOM_ACT', userId: '101', act: 'COVER' }).state;
+  assert.equal(s.players[0].roomAct, 'COVER');
   assert.equal(s.phase, 'ROOM');
 });
 
@@ -446,4 +457,33 @@ test('SORTIE: 2 комнаты и не больше 2 раундов босса,
   assert.ok(a.s.history.filter((r) => r.phase === 'BOSS').length <= 2);
   assert.equal(a.s.players[0].maxHp, 150);
   assert.equal(play(0.05).s.players[0].maxHp, 158);
+});
+
+test('контент валиден: реестры действий, комнат и тайных путей согласованы', async () => {
+  const { validateContent } = await import('../src/content-check.js');
+  assert.deepEqual(validateContent(), []);
+});
+
+test('validateContent ловит ошибки контента', async () => {
+  const { validateContent } = await import('../src/content-check.js');
+  const A = content.ROOM_ACTIONS;
+  A.BAD = { emoji: '💥', label: 'Сломать', hint: 'x', effects: [{ op: 'не_op', value: 9 }, { op: 'dmg_mult', value: 0.1, when: { action: 'НЕТ', min: 1 } }] };
+  try {
+    const errs = validateContent().join('\n');
+    assert.match(errs, /неизвестный op/);
+    assert.match(errs, /value должно быть/);
+    assert.match(errs, /when\.action «НЕТ»/);
+  } finally { delete A.BAD; }
+});
+
+test('новое действие подхватывается без правки движка: одна запись в реестре', () => {
+  const A = content.ROOM_ACTIONS;
+  A.TEST_TRAP = { emoji: '🪤', label: 'Ловушка', hint: 'Враги −50% HP', effects: [{ op: 'enemy_hp_mult', value: -0.5 }] };
+  try {
+    let s = act(lobby(1), { type: 'START', userId: '101' }).state;
+    const r = act(s, { type: 'ROOM_ACT', userId: '101', act: 'TEST_TRAP' });
+    const rep = r.events.find((e) => e.type === 'ROOM_RESOLVED').report;
+    assert.equal(rep.actions['101'], 'TEST_TRAP');
+    assert.ok(rep.enemies.every((e) => e.max_hp <= 40), 'враги ослаблены новым действием');
+  } finally { delete A.TEST_TRAP; }
 });

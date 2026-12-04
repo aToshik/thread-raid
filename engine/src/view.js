@@ -1,6 +1,6 @@
 // Слой представления. Движок ничего не знает о Telegram: отсюда выходит BoardViewModel,
 // а рендереры (rich-сообщение, HTML-виджет, простой текст) превращают его в конкретный формат.
-import { ARCHETYPES, PRESETS, MODIFIERS, CHOICES, BOSS_INTENTS, LIMITS, SKILLS, TARGETS, ADDS } from './content.js';
+import { ARCHETYPES, PRESETS, MODIFIERS, CHOICES, BOSS_INTENTS, LIMITS, SKILLS, TARGETS, ADDS, ROOM_ACTIONS, SECRET_PATHS } from './content.js';
 import { encodeButton, utf8Bytes } from './protocol.js';
 
 const pct = (a, b) => (b > 0 ? Math.max(0, Math.min(100, Math.round((a / b) * 100))) : 0);
@@ -32,9 +32,10 @@ function lastResultView(s) {
   const name = (id) => s.players.find((p) => p.id === id)?.name ?? '???';
   const lines = [];
   if (r.phase === 'ROOM') {
-    const ch = CHOICES[r.choice_id];
-    const why = { MAJORITY: 'большинством', LEADER: 'голосом лидера', COIN: 'жребием', NO_VOTES: 'жребием, никто не голосовал' }[r.vote_reason];
-    lines.push(`Выбрали «${ch.label}» ${why}`);
+    if (r.no_actions) lines.push('Никто не сходил, отряд действовал по умолчанию');
+    if (r.secret) lines.push(`🔭 Тайный путь: ${r.secret}`);
+    if (r.modifier_cancelled) lines.push('✨ Модификатор комнаты погашен');
+    for (const g of r.global_effects ?? []) if (g.label && g.op !== 'reward_add') lines.push(`⚠️ ${g.label}`);
     if (r.outcome === 'WIN') lines.push(r.reward_boss_dmg > 0 ? `Комната зачищена. Трофей: +${Math.round(r.reward_boss_dmg * 100)}% урона по боссу` : 'Комната зачищена');
     else lines.push('Отряд отступил. Босс стал крепче: +10% HP');
   } else {
@@ -43,7 +44,9 @@ function lastResultView(s) {
   }
   for (const f of r.fighters) {
     if (f.sat_out) { lines.push(`${ARCHETYPES[f.archetype].emoji} ${name(f.user_id)}: без сознания`); continue; }
-    const bits = [`${f.dmg_dealt} урона`];
+    const bits = [];
+    if (f.act && ROOM_ACTIONS[f.act]) bits.push(`${ROOM_ACTIONS[f.act].emoji} ${ROOM_ACTIONS[f.act].label}${f.act_auto ? ' (по умолчанию)' : ''}`);
+    bits.push(`${f.dmg_dealt} урона`);
     if (f.healed) bits.push(`${f.healed} лечения`);
     if (f.skill) { const sk = SKILLS[f.archetype].find((x) => x.id === f.skill); if (sk) bits.push(`${sk.emoji} ${sk.label}`); }
     if (f.countered) bits.push('контр!');
@@ -87,12 +90,7 @@ export function buildBoardViewModel(s) {
       })()
       : null,
     party: s.players.map((p) => partyRow(s, p)),
-    vote: s.phase === 'ROOM'
-      ? { options: sc.choices.map((c, i) => {
-        const key = i === 0 ? 'A' : 'B';
-        return { key, id: c.id, label: c.label, hint: CHOICES[c.id].hint, votes: s.players.filter((p) => p.vote === key).length };
-      }) }
-      : null,
+    vote: s.phase === 'ROOM' ? { options: roomOptions(), secret: !!SECRET_PATHS[sc.sceneId] } : null,
     buffs: { bossDmgPct: Math.round(s.buffs.bossDmg * 100), bossHpPct: Math.round(s.buffs.bossHpPct * 100) },
     last: lastResultView(s),
     roast: sc?.roast ?? s.lastResult?.roast ?? null,
@@ -103,6 +101,16 @@ export function buildBoardViewModel(s) {
   return vm;
 }
 
+/** Что можно делать в комнате (общий список для доски; классовые действия одной строкой). */
+function roomOptions() {
+  const common = Object.entries(ROOM_ACTIONS).filter(([, a]) => !a.classes).map(([id, a]) => ({ key: a.emoji, id, label: a.label, hint: a.hint, votes: 0 }));
+  const cls = Object.values(ARCHETYPES).map((x) => x.label);
+  const special = Object.entries(ROOM_ACTIONS).filter(([, a]) => a.classes).map(([, a]) => `${ARCHETYPES[a.classes[0]].label}: ${a.label.toLowerCase()}`);
+  return [...common, { key: '✨', id: 'CLASS', label: 'Приём класса', hint: special.join(', '), votes: 0 }].slice(0, 3 + (cls.length ? 1 : 0));
+}
+
+const roomActionsForArch = (arch) => Object.entries(ROOM_ACTIONS).filter(([, a]) => !a.classes || a.classes.includes(arch)).map(([id]) => id);
+
 function boardButtons(s) {
   const b = (text, cmd, arg) => ({ text, data: encodeButton(s, cmd, arg) });
   switch (s.phase) {
@@ -111,15 +119,8 @@ function boardButtons(s) {
       rows.push([b('⚙️ Мой герой', 'M'), b('▶️ Старт', 'S')]);
       return rows;
     }
-    case 'ROOM': {
-      const rows = s.scene.choices.map((c, i) => {
-        const key = i === 0 ? 'A' : 'B';
-        const n = s.players.filter((p) => p.vote === key).length;
-        return [b(`${key}: ${c.label}${n ? ` · ${n}` : ''}`, 'V', key)];
-      });
-      rows.push([b('⚙️ Мой герой', 'M'), b('👥 Отряд', 'T')]);
-      return rows;
-    }
+    case 'ROOM':
+      return [[b('⚙️ Мой ход', 'M'), b('👥 Отряд', 'T')]];
     case 'BOSS':
       return [
         [b('⚙️ Мой ход', 'M')],
@@ -157,6 +158,11 @@ export function buildPersonalViewModel(s, userId) {
   ];
   const skills = SKILLS[me.arch];
   const curSkill = skills.find((x) => x.id === me.skill) ?? null;
+  if (s.phase === 'ROOM') {
+    lines.push('', 'Что делаешь в комнате? Исход складывается из выбора всех, кто сходил:');
+    for (const id of roomActionsForArch(me.arch)) lines.push(`${ROOM_ACTIONS[id].emoji} ${ROOM_ACTIONS[id].label}: ${ROOM_ACTIONS[id].hint}`);
+    lines.push(me.roomAct ? `Ты выбрал: ${ROOM_ACTIONS[me.roomAct].emoji} ${ROOM_ACTIONS[me.roomAct].label} (можно поменять до закрытия)` : 'Не выберешь, и отряд посчитает, что ты атакуешь.');
+  }
   if (s.phase === 'BOSS') {
     if (s.boss?.intent) lines.push('', `💀 ${BOSS_INTENTS[s.boss.intent].omen}`);
     lines.push('', `Приём: ${curSkill ? `${curSkill.emoji} ${curSkill.label}` : 'не выбран'}${me.skillCd > 0 ? ' (⏳ приёмы отдыхают в этом раунде)' : ''}`);
@@ -169,6 +175,9 @@ export function buildPersonalViewModel(s, userId) {
   const buttons = [];
   if (s.phase !== 'SUMMARY') {
     buttons.push(Object.values(PRESETS).map((p) => b(`${p.code === cur.code ? '● ' : ''}${p.emoji} ${p.label}`, 'P', p.code)));
+  }
+  if (s.phase === 'ROOM') {
+    buttons.push(roomActionsForArch(me.arch).map((id) => b(`${me.roomAct === id ? '● ' : ''}${ROOM_ACTIONS[id].emoji} ${ROOM_ACTIONS[id].label}`, 'O', id)));
   }
   if (s.phase === 'BOSS') {
     buttons.push([

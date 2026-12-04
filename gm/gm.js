@@ -104,7 +104,9 @@ export function buildGMInput(report, ctx = {}) {
       p: byUser[f.user_id], class: f.archetype, preset: f.preset,
       hp: `${pct(f.hp_before, f.max_hp)}%→${pct(f.hp_after, f.max_hp)}%`,
       dmg: f.dmg_dealt || 0, heal: f.healed || 0, down: !!f.downed, countered: !!f.countered,
+      ...(f.act ? { action: f.act, auto: f.act_auto || undefined } : {}),
     })),
+    ...(report.phase === 'ROOM' && report.actions ? { secret_path: report.secret || null, nobody_covered: (report.global_effects || []).some((g) => g.op === 'dmg_taken_mult') } : {}),
   } : null;
 
   const input = {

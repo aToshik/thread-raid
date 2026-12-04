@@ -48,7 +48,7 @@ export const MODIFIERS = {
   MOD_ACID_MIST: { icon: '☠️', label: 'Ядовитые испарения', desc: 'Все теряют 8% HP в начале боя, лечение +20%', effects: { hp_pct_on_start: -0.08, heal_mult: 1.2 } },
   MOD_OVERCHARGE: { icon: '🔥', label: 'Боевой транс', desc: 'Разбойник и Клирик: урон +20%, защита −15%', effects: { dmg_mult: { BLADE: 1.2, SPARK: 1.2 }, def_mult: { BLADE: 0.85, SPARK: 0.85 } } },
   MOD_IRON_WALL: { icon: '✝️', label: 'Освящённая земля', desc: 'Защита Воина +30%', effects: { def_mult: { GUARD: 1.3 } } },
-  MOD_BOSS_RAGE: { icon: '🌑', label: 'Кровавая луна', desc: 'Враги бьют на 25% сильнее, но получают на 15% больше', effects: { boss_dmg_mult: 1.25, boss_taken_mult: 1.15 } },
+  MOD_BOSS_RAGE: { icon: '🌑', label: 'Кровавая луна', desc: 'Враги бьют на 25% сильнее, но получают на 25% больше', effects: { boss_dmg_mult: 1.25, boss_taken_mult: 1.15 } },
 };
 
 /**
@@ -124,7 +124,7 @@ export const SKILL_NONE = '0';
 /** Цель удара героев в бою с боссом. */
 export const TARGETS = {
   BOSS: { code: 'B', emoji: '💀', label: 'Король-лич', desc: 'бить самого босса' },
-  ADDS: { code: 'A', emoji: '🦴', label: 'Прислужники', desc: 'сначала срубить костяных слуг: пока они живы, босс закрыт щитом и получает на 15% меньше' },
+  ADDS: { emoji: '🦴', label: 'Прислужники', desc: 'сначала срубить костяных слуг: пока они живы, босс закрыт щитом и получает на 15% меньше' },
 };
 /** Костяные слуги: вызываются каждый раунд, живут только в нём. 1 слуга, 2 слуги при отряде из 4. */
 export const ADDS = { name: 'Костяной слуга', hp: 30, atk: 9, def: 2, shieldedBossTaken: 0.85, count: (n) => (n >= 4 ? 2 : 1) };
@@ -152,4 +152,54 @@ export const ROASTS = {
   noVotes: 'Никто не проголосовал, так что решила судьба. Судьба тоже не в восторге.',
   bossCounter: 'Лич готовил {intent}, а вы ответили правильно. Подозрительно умно.',
   generic: 'Выжили. Это уже больше, чем обещал трактирщик.',
+};
+
+// ---------------------------------------------------------------- действия в комнате (data-driven)
+//
+// Эффект: { op, value, scope?, per?, cap?, when? }
+//   op     — один из ROOM_OPS (набор примитивов, их знает движок)
+//   value  — доля: +0.1 это +10%, −0.12 это −12%. Для *_mult итоговый множитель = 1 + сумма
+//   scope  — 'party' (по умолчанию), 'actor' (класс того, кто выбрал действие)
+//   per    — 'actor': value умножается на число игроков, выбравших это действие
+//   cap    — потолок по модулю для суммы этой записи (после per)
+//   when   — условие по числу игроков с действием: { action:'COVER', min?, max? }, например «никто не прикрыл»
+// Движок только читает эти записи (см. collectRoomEffects в engine.js). Чтобы добавить действие, комнату
+// или класс, достаточно новой записи ниже и в SCENES: правок кода не нужно (см. engine/CONTENT.md).
+export const ROOM_OPS = ['enemy_hp_mult', 'dmg_taken_mult', 'dmg_mult', 'def_mult', 'heal_pct', 'reward_add', 'cancel_modifier', 'first_strike'];
+
+/** classes: список классов, которым доступно действие. Без classes действие общее. */
+export const ROOM_ACTIONS = {
+  COVER: { emoji: '🛡', label: 'Прикрыть', hint: 'Отряд получает −8% урона за каждого (до −20%). Если никто не прикрыл, на 25% больше',
+    effects: [
+      { op: 'dmg_taken_mult', value: -0.08, per: 'actor', cap: 0.2 },
+    ] },
+  SCOUT: { emoji: '🔭', label: 'Разведать', hint: 'Враги −6% HP за разведчика (до двух). Открывает тайный путь комнаты',
+    effects: [{ op: 'enemy_hp_mult', value: -0.06, per: 'actor', cap: 0.12 }] },
+  STRIKE: { emoji: '⚔️', label: 'Атаковать', hint: '+6% урона отряду за каждого (до +15%) и первый удар за вами',
+    effects: [{ op: 'dmg_mult', value: 0.06, per: 'actor', cap: 0.15 }, { op: 'first_strike', value: 1 }] },
+  BREAK_DOOR: { emoji: '🚪', label: 'Выбить дверь', classes: ['GUARD'], hint: 'Враги −15% HP, но Воин получает на 25% больше урона',
+    effects: [{ op: 'enemy_hp_mult', value: -0.15 }, { op: 'def_mult', value: -0.25, scope: 'actor' }] },
+  PICK_LOCK: { emoji: '🗝', label: 'Вскрыть замок', classes: ['BLADE'], hint: 'Трофей +10% урона по боссу (+4%, если никто не прикрыл)',
+    effects: [{ op: 'reward_add', value: 0.1, when: { action: 'COVER', min: 1 } }, { op: 'reward_add', value: 0.04, when: { action: 'COVER', max: 0 } }] },
+  LIFT_CURSE: { emoji: '✨', label: 'Снять проклятие', classes: ['SPARK'], hint: 'Гасит модификатор комнаты, отряд лечится на 10% HP',
+    effects: [{ op: 'cancel_modifier', value: 1 }, { op: 'heal_pct', value: 0.1 }] },
+};
+/** Правила комнаты, которые действуют всегда (условия смотрят на выбор отряда). */
+export const ROOM_GLOBAL_EFFECTS = [
+  { op: 'dmg_taken_mult', value: 0.25, when: { action: 'COVER', max: 0 }, label: 'Никто не прикрыл отряд' },
+];
+/** Действие по умолчанию, если игрок не сходил к дедлайну. */
+export const DEFAULT_ROOM_ACTION = 'STRIKE';
+/** Базовый трофей за зачищенную комнату и потолок суммы. */
+export const ROOM_REWARD = { base: 0.02, cap: 0.12 };
+
+/** Тайный путь комнаты: открывается условием when, эффекты в той же схеме. Нужен у каждой сцены из SCENES. */
+export const SECRET_PATHS = {
+  R01: { label: 'Спустить воду из склепа', when: { action: 'SCOUT', min: 1 }, effects: [{ op: 'enemy_hp_mult', value: -0.06 }, { op: 'reward_add', value: 0.04 }] },
+  R02: { label: 'Обрушить стойки на стражу', when: { action: 'SCOUT', min: 1 }, effects: [{ op: 'enemy_hp_mult', value: -0.06 }, { op: 'reward_add', value: 0.04 }] },
+  R03: { label: 'Пройти лазом за спину голему', when: { action: 'SCOUT', min: 1 }, effects: [{ op: 'enemy_hp_mult', value: -0.15 }, { op: 'reward_add', value: 0.04 }] },
+  R04: { label: 'Пойти за огоньками по кочкам', when: { action: 'SCOUT', min: 1 }, effects: [{ op: 'enemy_hp_mult', value: -0.06 }, { op: 'reward_add', value: 0.04 }] },
+  R05: { label: 'Поджечь полку и обойти стражу', when: { action: 'SCOUT', min: 1 }, effects: [{ op: 'enemy_hp_mult', value: -0.06 }, { op: 'reward_add', value: 0.04 }] },
+  R06: { label: 'Пробраться под мостом', when: { action: 'SCOUT', min: 1 }, effects: [{ op: 'enemy_hp_mult', value: -0.06 }, { op: 'reward_add', value: 0.04 }] },
+  R07: { label: 'Обойти капли по карнизу', when: { action: 'SCOUT', min: 1 }, effects: [{ op: 'enemy_hp_mult', value: -0.06 }, { op: 'reward_add', value: 0.04 }] },
 };

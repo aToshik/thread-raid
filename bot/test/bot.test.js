@@ -38,7 +38,8 @@ function harness({ fail = {} } = {}) {
     return bot.handleUpdate({ update_id: ++upd, callback_query: { id: `cb${upd}`, from, data: b.data, message: { message_id: msgId, chat: { id: CHAT }, ...extra } } });
   };
   const row = async () => store.get(CHAT);
-  return { bot, calls, logs, msg, click, buttons, row, store, advance: (ms) => { t += ms; }, now: () => t };
+  const act = async (from, id) => { const s = (await store.get(CHAT)).state; return bot.handleUpdate({ update_id: ++upd, callback_query: { id: `a${upd}`, from, data: `t1|${s.short}|${s.phaseSeq}|O${id}`, message: { message_id: msgId, chat: { id: CHAT } } } }); };
+  return { act, bot, calls, logs, msg, click, buttons, row, store, advance: (ms) => { t += ms; }, now: () => t };
 }
 
 test('полный рейд вдвоём: виджет отклонён, доска падает на rich, рейд доходит до хроники', async () => {
@@ -59,8 +60,8 @@ test('полный рейд вдвоём: виджет отклонён, дос�
 
   // 3 комнаты: оба голосуют, фаза закрывается досрочно
   for (let k = 1; k <= 3; k++) {
-    await h.click(users[0], /^A:/);
-    await h.click(users[1], /^B:/);
+    await h.act(users[0], 'STRIKE');
+    await h.act(users[1], 'COVER');
     r = await h.row();
     assert.equal(r.state.history.length, k);
   }

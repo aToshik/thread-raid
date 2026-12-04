@@ -90,7 +90,7 @@ const MODIFIERS = {
   MOD_ACID_MIST: { icon: '☠️', label: 'Ядовитые испарения', desc: 'Все теряют 8% HP в начале боя, лечение +20%', effects: { hp_pct_on_start: -0.08, heal_mult: 1.2 } },
   MOD_OVERCHARGE: { icon: '🔥', label: 'Боевой транс', desc: 'Разбойник и Клирик: урон +20%, защита −15%', effects: { dmg_mult: { BLADE: 1.2, SPARK: 1.2 }, def_mult: { BLADE: 0.85, SPARK: 0.85 } } },
   MOD_IRON_WALL: { icon: '✝️', label: 'Освящённая земля', desc: 'Защита Воина +30%', effects: { def_mult: { GUARD: 1.3 } } },
-  MOD_BOSS_RAGE: { icon: '🌑', label: 'Кровавая луна', desc: 'Враги бьют на 25% сильнее, но получают на 15% больше', effects: { boss_dmg_mult: 1.25, boss_taken_mult: 1.15 } },
+  MOD_BOSS_RAGE: { icon: '🌑', label: 'Кровавая луна', desc: 'Враги бьют на 25% сильнее, но получают на 25% больше', effects: { boss_dmg_mult: 1.25, boss_taken_mult: 1.15 } },
 };
 
 /**
@@ -166,7 +166,7 @@ const SKILL_NONE = '0';
 /** Цель удара героев в бою с боссом. */
 const TARGETS = {
   BOSS: { code: 'B', emoji: '💀', label: 'Король-лич', desc: 'бить самого босса' },
-  ADDS: { code: 'A', emoji: '🦴', label: 'Прислужники', desc: 'сначала срубить костяных слуг: пока они живы, босс закрыт щитом и получает на 15% меньше' },
+  ADDS: { emoji: '🦴', label: 'Прислужники', desc: 'сначала срубить костяных слуг: пока они живы, босс закрыт щитом и получает на 15% меньше' },
 };
 /** Костяные слуги: вызываются каждый раунд, живут только в нём. 1 слуга, 2 слуги при отряде из 4. */
 const ADDS = { name: 'Костяной слуга', hp: 30, atk: 9, def: 2, shieldedBossTaken: 0.85, count: (n) => (n >= 4 ? 2 : 1) };
@@ -194,6 +194,56 @@ const ROASTS = {
   noVotes: 'Никто не проголосовал, так что решила судьба. Судьба тоже не в восторге.',
   bossCounter: 'Лич готовил {intent}, а вы ответили правильно. Подозрительно умно.',
   generic: 'Выжили. Это уже больше, чем обещал трактирщик.',
+};
+
+// ---------------------------------------------------------------- действия в комнате (data-driven)
+//
+// Эффект: { op, value, scope?, per?, cap?, when? }
+//   op     — один из ROOM_OPS (набор примитивов, их знает движок)
+//   value  — доля: +0.1 это +10%, −0.12 это −12%. Для *_mult итоговый множитель = 1 + сумма
+//   scope  — 'party' (по умолчанию), 'actor' (класс того, кто выбрал действие)
+//   per    — 'actor': value умножается на число игроков, выбравших это действие
+//   cap    — потолок по модулю для суммы этой записи (после per)
+//   when   — условие по числу игроков с действием: { action:'COVER', min?, max? }, например «никто не прикрыл»
+// Движок только читает эти записи (см. collectRoomEffects в engine.js). Чтобы добавить действие, комнату
+// или класс, достаточно новой записи ниже и в SCENES: правок кода не нужно (см. engine/CONTENT.md).
+const ROOM_OPS = ['enemy_hp_mult', 'dmg_taken_mult', 'dmg_mult', 'def_mult', 'heal_pct', 'reward_add', 'cancel_modifier', 'first_strike'];
+
+/** classes: список классов, которым доступно действие. Без classes действие общее. */
+const ROOM_ACTIONS = {
+  COVER: { emoji: '🛡', label: 'Прикрыть', hint: 'Отряд получает −8% урона за каждого (до −20%). Если никто не прикрыл, на 25% больше',
+    effects: [
+      { op: 'dmg_taken_mult', value: -0.08, per: 'actor', cap: 0.2 },
+    ] },
+  SCOUT: { emoji: '🔭', label: 'Разведать', hint: 'Враги −6% HP за разведчика (до двух). Открывает тайный путь комнаты',
+    effects: [{ op: 'enemy_hp_mult', value: -0.06, per: 'actor', cap: 0.12 }] },
+  STRIKE: { emoji: '⚔️', label: 'Атаковать', hint: '+6% урона отряду за каждого (до +15%) и первый удар за вами',
+    effects: [{ op: 'dmg_mult', value: 0.06, per: 'actor', cap: 0.15 }, { op: 'first_strike', value: 1 }] },
+  BREAK_DOOR: { emoji: '🚪', label: 'Выбить дверь', classes: ['GUARD'], hint: 'Враги −15% HP, но Воин получает на 25% больше урона',
+    effects: [{ op: 'enemy_hp_mult', value: -0.15 }, { op: 'def_mult', value: -0.25, scope: 'actor' }] },
+  PICK_LOCK: { emoji: '🗝', label: 'Вскрыть замок', classes: ['BLADE'], hint: 'Трофей +10% урона по боссу (+4%, если никто не прикрыл)',
+    effects: [{ op: 'reward_add', value: 0.1, when: { action: 'COVER', min: 1 } }, { op: 'reward_add', value: 0.04, when: { action: 'COVER', max: 0 } }] },
+  LIFT_CURSE: { emoji: '✨', label: 'Снять проклятие', classes: ['SPARK'], hint: 'Гасит модификатор комнаты, отряд лечится на 10% HP',
+    effects: [{ op: 'cancel_modifier', value: 1 }, { op: 'heal_pct', value: 0.1 }] },
+};
+/** Правила комнаты, которые действуют всегда (условия смотрят на выбор отряда). */
+const ROOM_GLOBAL_EFFECTS = [
+  { op: 'dmg_taken_mult', value: 0.25, when: { action: 'COVER', max: 0 }, label: 'Никто не прикрыл отряд' },
+];
+/** Действие по умолчанию, если игрок не сходил к дедлайну. */
+const DEFAULT_ROOM_ACTION = 'STRIKE';
+/** Базовый трофей за зачищенную комнату и потолок суммы. */
+const ROOM_REWARD = { base: 0.02, cap: 0.12 };
+
+/** Тайный путь комнаты: открывается условием when, эффекты в той же схеме. Нужен у каждой сцены из SCENES. */
+const SECRET_PATHS = {
+  R01: { label: 'Спустить воду из склепа', when: { action: 'SCOUT', min: 1 }, effects: [{ op: 'enemy_hp_mult', value: -0.06 }, { op: 'reward_add', value: 0.04 }] },
+  R02: { label: 'Обрушить стойки на стражу', when: { action: 'SCOUT', min: 1 }, effects: [{ op: 'enemy_hp_mult', value: -0.06 }, { op: 'reward_add', value: 0.04 }] },
+  R03: { label: 'Пройти лазом за спину голему', when: { action: 'SCOUT', min: 1 }, effects: [{ op: 'enemy_hp_mult', value: -0.15 }, { op: 'reward_add', value: 0.04 }] },
+  R04: { label: 'Пойти за огоньками по кочкам', when: { action: 'SCOUT', min: 1 }, effects: [{ op: 'enemy_hp_mult', value: -0.06 }, { op: 'reward_add', value: 0.04 }] },
+  R05: { label: 'Поджечь полку и обойти стражу', when: { action: 'SCOUT', min: 1 }, effects: [{ op: 'enemy_hp_mult', value: -0.06 }, { op: 'reward_add', value: 0.04 }] },
+  R06: { label: 'Пробраться под мостом', when: { action: 'SCOUT', min: 1 }, effects: [{ op: 'enemy_hp_mult', value: -0.06 }, { op: 'reward_add', value: 0.04 }] },
+  R07: { label: 'Обойти капли по карнизу', when: { action: 'SCOUT', min: 1 }, effects: [{ op: 'enemy_hp_mult', value: -0.06 }, { op: 'reward_add', value: 0.04 }] },
 };
 
 // ---- src/combat.js
@@ -383,6 +433,7 @@ const COMMANDS = {
   X: { action: 'CANCEL' },
   P: { action: 'PRESET', arg: (c) => ({ preset: PRESET_BY_CODE[c] }) },
   V: { action: 'VOTE', arg: (c) => ({ choice: c === 'A' || c === 'B' ? c : undefined }) },
+  O: { action: 'ROOM_ACT', arg: (c) => ({ act: c }) }, // действие в комнате: arg = id из ROOM_ACTIONS (движок проверяет)
   R: { action: 'READY' },
   K: { action: 'SKILL', arg: (c) => ({ slot: c === '0' || c === '1' || c === '2' ? c : undefined }) },
   G: { action: 'TARGET', arg: (c) => ({ target: TARGET_BY_CODE[c] }) },
@@ -627,12 +678,22 @@ function reduce(state, action, now) {
       maybeCloseEarly(s, now, events);
       return ok();
     }
-    case 'VOTE': {
+    case 'ROOM_ACT': {
+      if (!me) return fail('NOT_IN_MATCH');
+      if (s.phase !== 'ROOM') return fail('WRONG_PHASE');
+      const def = ROOM_ACTIONS[action.act];
+      if (!def || (def.classes && !def.classes.includes(me.arch))) return fail('BAD_ARG');
+      me.roomAct = action.act; me.acted = true;
+      events.push({ type: 'ROOM_ACTED', userId: uid }); // что выбрал, в событие не кладём: на доске это скрыто
+      maybeCloseEarly(s, now, events);
+      return ok();
+    }
+    case 'VOTE': { // устаревшее: A = атаковать, B = прикрыть
       if (!me) return fail('NOT_IN_MATCH');
       if (s.phase !== 'ROOM') return fail('WRONG_PHASE');
       if (action.choice !== 'A' && action.choice !== 'B') return fail('BAD_ARG');
-      me.vote = action.choice; me.acted = true;
-      events.push({ type: 'VOTED', userId: uid, choice: action.choice });
+      me.roomAct = action.choice === 'A' ? 'STRIKE' : 'COVER'; me.acted = true;
+      events.push({ type: 'ROOM_ACTED', userId: uid });
       maybeCloseEarly(s, now, events);
       return ok();
     }
@@ -677,7 +738,7 @@ function newPlayer(id, name, arch, hpBonusPct = 0) {
   const hp = Math.round(a.hp * (1 + (hpBonusPct || 0)));
   return {
     id, name: cleanName(name, id), arch, preset: DEFAULT_PRESET[arch],
-    hp, maxHp: hp, acted: false, vote: null, skill: null, skillCd: 0, target: 'BOSS',
+    hp, maxHp: hp, acted: false, vote: null, roomAct: null, skill: null, skillCd: 0, target: 'BOSS',
     stats: { dmg: 0, bossDmg: 0, healed: 0, taken: 0, downs: 0 },
   };
 }
@@ -685,7 +746,7 @@ function newPlayer(id, name, arch, hpBonusPct = 0) {
 function beginPhase(s, phase, step, now) {
   s.phase = phase; s.step = step; s.phaseSeq++;
   s.phaseStartedAt = now; s.deadline = now + phaseMs(s, phase);
-  for (const p of s.players) { p.acted = false; p.vote = null; p.skill = null; p.target = 'BOSS'; }
+  for (const p of s.players) { p.acted = false; p.vote = null; p.roomAct = null; p.skill = null; p.target = 'BOSS'; }
 }
 
 function openRoom(s, k, now, events) {
@@ -736,19 +797,6 @@ function resolvePhase(s, now, events, byDeadline) {
   else if (s.phase === 'BOSS') resolveBoss(s, now, events, byDeadline);
 }
 
-function tallyVotes(s, rng) {
-  const votes = { A: 0, B: 0 };
-  for (const p of s.players) if (p.vote) votes[p.vote]++;
-  let pick; let reason;
-  if (votes.A === 0 && votes.B === 0) { pick = rng.chance(0.5) ? 'A' : 'B'; reason = 'NO_VOTES'; }
-  else if (votes.A !== votes.B) { pick = votes.A > votes.B ? 'A' : 'B'; reason = 'MAJORITY'; }
-  else {
-    const leaderVote = findPlayer(s, s.leaderId)?.vote;
-    if (leaderVote) { pick = leaderVote; reason = 'LEADER'; } else { pick = rng.chance(0.5) ? 'A' : 'B'; reason = 'COIN'; }
-  }
-  return { votes, pick, reason };
-}
-
 function heroesFromPlayers(s) {
   return s.players.filter((p) => p.hp > 0).map((p) => ({ id: p.id, arch: p.arch, preset: p.preset, hp: p.hp, maxHp: p.maxHp, skill: p.skill, target: p.target }));
 }
@@ -772,33 +820,102 @@ function applyFight(s, result, isBoss) {
   return fighters;
 }
 
+/** Действия класса для игрока: id первого действия из реестра, доступного его классу. */
+const roomActionsFor = (arch) => Object.entries(ROOM_ACTIONS).filter(([, a]) => !a.classes || a.classes.includes(arch)).map(([id]) => id);
+
+const inRange = (n, w) => (w.min == null || n >= w.min) && (w.max == null || n <= w.max);
+
+/**
+ * Интерпретатор эффектов комнаты. Ничего не знает про конкретные действия: берёт записи из реестров.
+ * picks: [{ userId, arch, act }]. Возвращает свёрнутые множители и вклад каждого игрока.
+ */
+function collectRoomEffects(picks, scene) {
+  const counts = {};
+  for (const p of picks) counts[p.act] = (counts[p.act] ?? 0) + 1;
+  const holds = (when) => !when || inRange(counts[when.action] ?? 0, when);
+  const out = {
+    enemyHp: 0, taken: 0, dmg: 0, def: {}, heal: 0, reward: 0, cancelModifier: false, firstStrike: false,
+    secret: null, contrib: Object.fromEntries(picks.map((p) => [p.userId, []])), global: [],
+  };
+  const apply = (e, n, arch, who, label) => {
+    if (!holds(e.when)) return false;
+    const raw = e.value * (e.per === 'actor' ? n : 1);
+    const v = e.cap != null ? Math.max(-e.cap, Math.min(e.cap, raw)) : raw;
+    switch (e.op) {
+      case 'enemy_hp_mult': out.enemyHp += v; break;
+      case 'dmg_taken_mult': out.taken += v; break;
+      case 'dmg_mult': out.dmg += v; break;
+      case 'def_mult': if (e.scope === 'actor') out.def[arch] = (out.def[arch] ?? 0) + v; else out.def.ALL = (out.def.ALL ?? 0) + v; break;
+      case 'heal_pct': out.heal += v; break;
+      case 'reward_add': out.reward += v; break;
+      case 'cancel_modifier': out.cancelModifier = true; break;
+      case 'first_strike': out.firstStrike = true; break;
+      default: return false;
+    }
+    if (who) for (const u of who) out.contrib[u].push({ op: e.op, value: v });
+    else out.global.push({ op: e.op, value: v, label });
+    return true;
+  };
+  for (const [act, def] of Object.entries(ROOM_ACTIONS)) {
+    const actors = picks.filter((p) => p.act === act);
+    if (!actors.length) continue;
+    for (const e of def.effects) {
+      if (e.scope === 'actor') for (const a of actors) apply({ ...e, per: undefined }, 1, a.arch, [a.userId]);
+      else apply(e, actors.length, null, actors.map((a) => a.userId));
+    }
+  }
+  for (const e of ROOM_GLOBAL_EFFECTS) apply(e, 0, null, null, e.label);
+  const sp = SECRET_PATHS[scene.sceneId];
+  if (sp && holds(sp.when)) {
+    let any = false;
+    for (const e of sp.effects) any = apply(e, 0, null, null, sp.label) || any;
+    out.secret = sp.label;
+  }
+  return out;
+}
+
 function resolveRoom(s, now, events, byDeadline) {
   const rng = makeRng(s);
   const k = s.step;
   const n = Math.max(1, s.players.length);
-  const t = tallyVotes(s, rng);
-  const choice = s.scene.choices[t.pick === 'A' ? 0 : 1];
-  const cdef = CHOICES[choice.id];
+  const picks = s.players.map((p) => ({ userId: p.id, arch: p.arch, act: p.roomAct ?? DEFAULT_ROOM_ACTION, auto: !p.roomAct }));
+  const fxr = collectRoomEffects(picks, s.scene);
+  const mod = fxr.cancelModifier ? {} : MODIFIERS[s.scene.modifier].effects;
+  const roomFx = {
+    enemy_hp_mult: 1 + fxr.enemyHp, boss_dmg_mult: 1 + fxr.taken, first_strike: fxr.firstStrike,
+    dmg_mult: { ALL: 1 + fxr.dmg },
+    def_mult: Object.fromEntries(Object.entries(fxr.def).map(([a, v]) => [a, 1 + v])),
+  };
   const tmpl = ENEMIES[s.scene.enemy] ?? ENEMIES.RAT;
   const scale = ROOM_SCALE ** (k - 1);
-  const enemyHpMult = cdef.effects.enemy_hp_mult ?? 1;
   const enemies = Array.from({ length: n }, (_, i) => {
-    const hp = Math.round(tmpl.hp * scale * enemyHpMult);
+    const hp = Math.max(1, Math.round(tmpl.hp * scale * roomFx.enemy_hp_mult));
     return { key: `E${i + 1}`, name: tmpl.name, hp, maxHp: hp, atk: Math.round(tmpl.atk * scale), def: tmpl.def, isBoss: false };
   });
+  if (fxr.heal) for (const p of s.players) if (p.hp > 0) p.hp = Math.min(p.maxHp, p.hp + Math.round(p.maxHp * fxr.heal));
   const res = simulateFight({
-    heroes: heroesFromPlayers(s), enemies, effects: [MODIFIERS[s.scene.modifier].effects, cdef.effects],
+    heroes: heroesFromPlayers(s), enemies, effects: [mod, { ...roomFx, enemy_hp_mult: undefined }],
     rng, ticks: LIMITS.ticksPerFight, partySize: n,
   });
   const fighters = applyFight(s, res, false);
+  for (const f of fighters) {
+    const pk = picks.find((x) => x.userId === f.user_id);
+    f.act = pk.act; f.act_auto = pk.auto;
+    f.contrib = fxr.contrib[f.user_id] ?? [];
+  }
   const outcome = res.won ? 'WIN' : 'LOSS';
+  const rewardRaw = ROOM_REWARD.base + fxr.reward;
   let reward = 0;
-  if (res.won) { reward = cdef.effects.reward_boss_dmg ?? 0; s.buffs.bossDmg = round2(s.buffs.bossDmg + reward); }
+  if (res.won) { reward = round2(Math.max(0, Math.min(ROOM_REWARD.cap, rewardRaw))); s.buffs.bossDmg = round2(s.buffs.bossDmg + reward); }
   else s.buffs.bossHpPct = round2(s.buffs.bossHpPct + ROOM_RULES.lossBossHpPct);
+  // для GM и хроники: «маршрут» комнаты одним id из старого набора вариантов
+  const has = (a) => picks.some((x) => x.act === a);
+  const choiceId = fxr.secret ? 'SNEAK' : has('PICK_LOCK') ? 'LOOT' : has('COVER') ? 'SAFE' : 'RUSH';
 
   const report = {
-    phase: 'ROOM', step: k, outcome, choice_id: choice.id, choice_key: t.pick, vote_reason: t.reason, votes: t.votes,
-    by_deadline: byDeadline, modifier_id: s.scene.modifier, scene_id: s.scene.sceneId, boss: null,
+    phase: 'ROOM', step: k, outcome, choice_id: choiceId, secret: fxr.secret, actions: Object.fromEntries(picks.map((x) => [x.userId, x.act])),
+    global_effects: fxr.global, no_actions: picks.every((x) => x.auto),
+    by_deadline: byDeadline, modifier_id: s.scene.modifier, modifier_cancelled: fxr.cancelModifier, scene_id: s.scene.sceneId, boss: null,
     reward_boss_dmg: reward, wiped: res.wiped, fighters,
     enemies: res.enemies.map((e) => ({ key: e.key, name: e.name, hp: e.hp, max_hp: e.maxHp })),
   };
@@ -926,7 +1043,7 @@ function fallbackRoast(s, report) {
   const name = (id) => findPlayer(s, id)?.name ?? '???';
   const f = report.fighters.filter((x) => !x.sat_out);
   if (report.wiped) return ROASTS.wipe;
-  if (report.vote_reason === 'NO_VOTES') return ROASTS.noVotes;
+  if (report.no_actions) return ROASTS.noVotes;
   const reckless = f.find((x) => x.preset === 'AGGRO' && x.downed && x.hp_before < x.max_hp * 0.4);
   if (reckless) return ROASTS.aggroLowHp.replace('{name}', name(reckless.user_id)).replace('{hp}', String(Math.round((reckless.hp_before / reckless.max_hp) * 100)));
   if (report.boss && f.length && f.filter((x) => x.countered).length * 2 >= f.length) {
@@ -972,9 +1089,10 @@ function lastResultView(s) {
   const name = (id) => s.players.find((p) => p.id === id)?.name ?? '???';
   const lines = [];
   if (r.phase === 'ROOM') {
-    const ch = CHOICES[r.choice_id];
-    const why = { MAJORITY: 'большинством', LEADER: 'голосом лидера', COIN: 'жребием', NO_VOTES: 'жребием, никто не голосовал' }[r.vote_reason];
-    lines.push(`Выбрали «${ch.label}» ${why}`);
+    if (r.no_actions) lines.push('Никто не сходил, отряд действовал по умолчанию');
+    if (r.secret) lines.push(`🔭 Тайный путь: ${r.secret}`);
+    if (r.modifier_cancelled) lines.push('✨ Модификатор комнаты погашен');
+    for (const g of r.global_effects ?? []) if (g.label && g.op !== 'reward_add') lines.push(`⚠️ ${g.label}`);
     if (r.outcome === 'WIN') lines.push(r.reward_boss_dmg > 0 ? `Комната зачищена. Трофей: +${Math.round(r.reward_boss_dmg * 100)}% урона по боссу` : 'Комната зачищена');
     else lines.push('Отряд отступил. Босс стал крепче: +10% HP');
   } else {
@@ -983,7 +1101,9 @@ function lastResultView(s) {
   }
   for (const f of r.fighters) {
     if (f.sat_out) { lines.push(`${ARCHETYPES[f.archetype].emoji} ${name(f.user_id)}: без сознания`); continue; }
-    const bits = [`${f.dmg_dealt} урона`];
+    const bits = [];
+    if (f.act && ROOM_ACTIONS[f.act]) bits.push(`${ROOM_ACTIONS[f.act].emoji} ${ROOM_ACTIONS[f.act].label}${f.act_auto ? ' (по умолчанию)' : ''}`);
+    bits.push(`${f.dmg_dealt} урона`);
     if (f.healed) bits.push(`${f.healed} лечения`);
     if (f.skill) { const sk = SKILLS[f.archetype].find((x) => x.id === f.skill); if (sk) bits.push(`${sk.emoji} ${sk.label}`); }
     if (f.countered) bits.push('контр!');
@@ -1027,12 +1147,7 @@ function buildBoardViewModel(s) {
       })()
       : null,
     party: s.players.map((p) => partyRow(s, p)),
-    vote: s.phase === 'ROOM'
-      ? { options: sc.choices.map((c, i) => {
-        const key = i === 0 ? 'A' : 'B';
-        return { key, id: c.id, label: c.label, hint: CHOICES[c.id].hint, votes: s.players.filter((p) => p.vote === key).length };
-      }) }
-      : null,
+    vote: s.phase === 'ROOM' ? { options: roomOptions(), secret: !!SECRET_PATHS[sc.sceneId] } : null,
     buffs: { bossDmgPct: Math.round(s.buffs.bossDmg * 100), bossHpPct: Math.round(s.buffs.bossHpPct * 100) },
     last: lastResultView(s),
     roast: sc?.roast ?? s.lastResult?.roast ?? null,
@@ -1043,6 +1158,16 @@ function buildBoardViewModel(s) {
   return vm;
 }
 
+/** Что можно делать в комнате (общий список для доски; классовые действия одной строкой). */
+function roomOptions() {
+  const common = Object.entries(ROOM_ACTIONS).filter(([, a]) => !a.classes).map(([id, a]) => ({ key: a.emoji, id, label: a.label, hint: a.hint, votes: 0 }));
+  const cls = Object.values(ARCHETYPES).map((x) => x.label);
+  const special = Object.entries(ROOM_ACTIONS).filter(([, a]) => a.classes).map(([, a]) => `${ARCHETYPES[a.classes[0]].label}: ${a.label.toLowerCase()}`);
+  return [...common, { key: '✨', id: 'CLASS', label: 'Приём класса', hint: special.join(', '), votes: 0 }].slice(0, 3 + (cls.length ? 1 : 0));
+}
+
+const roomActionsForArch = (arch) => Object.entries(ROOM_ACTIONS).filter(([, a]) => !a.classes || a.classes.includes(arch)).map(([id]) => id);
+
 function boardButtons(s) {
   const b = (text, cmd, arg) => ({ text, data: encodeButton(s, cmd, arg) });
   switch (s.phase) {
@@ -1051,15 +1176,8 @@ function boardButtons(s) {
       rows.push([b('⚙️ Мой герой', 'M'), b('▶️ Старт', 'S')]);
       return rows;
     }
-    case 'ROOM': {
-      const rows = s.scene.choices.map((c, i) => {
-        const key = i === 0 ? 'A' : 'B';
-        const n = s.players.filter((p) => p.vote === key).length;
-        return [b(`${key}: ${c.label}${n ? ` · ${n}` : ''}`, 'V', key)];
-      });
-      rows.push([b('⚙️ Мой герой', 'M'), b('👥 Отряд', 'T')]);
-      return rows;
-    }
+    case 'ROOM':
+      return [[b('⚙️ Мой ход', 'M'), b('👥 Отряд', 'T')]];
     case 'BOSS':
       return [
         [b('⚙️ Мой ход', 'M')],
@@ -1097,6 +1215,11 @@ function buildPersonalViewModel(s, userId) {
   ];
   const skills = SKILLS[me.arch];
   const curSkill = skills.find((x) => x.id === me.skill) ?? null;
+  if (s.phase === 'ROOM') {
+    lines.push('', 'Что делаешь в комнате? Исход складывается из выбора всех, кто сходил:');
+    for (const id of roomActionsForArch(me.arch)) lines.push(`${ROOM_ACTIONS[id].emoji} ${ROOM_ACTIONS[id].label}: ${ROOM_ACTIONS[id].hint}`);
+    lines.push(me.roomAct ? `Ты выбрал: ${ROOM_ACTIONS[me.roomAct].emoji} ${ROOM_ACTIONS[me.roomAct].label} (можно поменять до закрытия)` : 'Не выберешь, и отряд посчитает, что ты атакуешь.');
+  }
   if (s.phase === 'BOSS') {
     if (s.boss?.intent) lines.push('', `💀 ${BOSS_INTENTS[s.boss.intent].omen}`);
     lines.push('', `Приём: ${curSkill ? `${curSkill.emoji} ${curSkill.label}` : 'не выбран'}${me.skillCd > 0 ? ' (⏳ приёмы отдыхают в этом раунде)' : ''}`);
@@ -1109,6 +1232,9 @@ function buildPersonalViewModel(s, userId) {
   const buttons = [];
   if (s.phase !== 'SUMMARY') {
     buttons.push(Object.values(PRESETS).map((p) => b(`${p.code === cur.code ? '● ' : ''}${p.emoji} ${p.label}`, 'P', p.code)));
+  }
+  if (s.phase === 'ROOM') {
+    buttons.push(roomActionsForArch(me.arch).map((id) => b(`${me.roomAct === id ? '● ' : ''}${ROOM_ACTIONS[id].emoji} ${ROOM_ACTIONS[id].label}`, 'O', id)));
   }
   if (s.phase === 'BOSS') {
     buttons.push([
@@ -1258,6 +1384,6 @@ function renderPersonalHtml(pvm) {
   };
 }
 
-const content = Object.freeze({ ENGINE_VERSION, SCHEMA_VERSION, MODES, LIMITS, ARCHETYPES, PRESETS, DEFAULT_PRESET, MODIFIERS, CHOICES, ENEMIES, ROOM_SCALE, ROOM_RULES, SCENES, BOSS_INTENTS, COUNTER_BONUS, SKILL_COOLDOWN_ROUNDS, SKILLS, SKILL_NONE, TARGETS, ADDS, BOSS, ROASTS });
+const content = Object.freeze({ ENGINE_VERSION, SCHEMA_VERSION, MODES, LIMITS, ARCHETYPES, PRESETS, DEFAULT_PRESET, MODIFIERS, CHOICES, ENEMIES, ROOM_SCALE, ROOM_RULES, SCENES, BOSS_INTENTS, COUNTER_BONUS, SKILL_COOLDOWN_ROUNDS, SKILLS, SKILL_NONE, TARGETS, ADDS, BOSS, ROASTS, ROOM_OPS, ROOM_ACTIONS, ROOM_GLOBAL_EFFECTS, DEFAULT_ROOM_ACTION, ROOM_REWARD, SECRET_PATHS });
 g.ThreadRaid = Object.freeze({ createMatch, reduce, checkDeadlines, nextDeadline, validateGmScene, ERRORS, PHASES, OUTCOMES, buildBoardViewModel, buildPersonalViewModel, toWidgetData, WIDGET_ENUMS, encodeButton, decodeButton, buttonToAction, utf8Bytes, MAX_BYTES, renderBoardHtml, renderPersonalHtml, renderWidgetCaption, bar, formatDeadline, simulateFight, combineEffects, content });
 })(typeof globalThis !== 'undefined' ? globalThis : this);
