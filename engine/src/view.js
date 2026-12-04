@@ -94,7 +94,7 @@ export function buildBoardViewModel(s) {
       ? { acted: s.players.filter((p) => p.acted).length, total: s.players.length, waitingFor: s.players.filter((p) => !p.acted).map((p) => p.name) }
       : null,
     scene: showScene
-      ? { title: sc.title, text: sc.text, artTag: sc.artTag, source: sc.source, modifier: { id: sc.modifier, icon: MODIFIERS[sc.modifier].icon, label: MODIFIERS[sc.modifier].label, desc: MODIFIERS[sc.modifier].desc } }
+      ? { title: sc.title, text: sc.text, artTag: sc.artTag, source: sc.source, voice: sc.voice ?? null, modifier: { id: sc.modifier, icon: MODIFIERS[sc.modifier].icon, label: MODIFIERS[sc.modifier].label, desc: MODIFIERS[sc.modifier].desc } }
       : null,
     boss: s.boss
       ? (() => {
@@ -111,7 +111,8 @@ export function buildBoardViewModel(s) {
     buffs: { bossDmgPct: Math.round(s.buffs.bossDmg * 100), bossHpPct: Math.round(s.buffs.bossHpPct * 100) },
     story: ARCS[s.arc?.id] ? { title: ARCS[s.arc.id].title, hook: ARCS[s.arc.id].hook } : null,
     last: lastResultView(s),
-    roast: sc?.roast ?? s.lastResult?.roast ?? null,
+    roast: s.phase === 'INTERMISSION' ? (s.lastResult?.roast ?? null) : (sc?.roast ?? s.lastResult?.roast ?? null),
+    voice: s.phase === 'INTERMISSION' ? (s.lastResult?.voice ?? null) : (sc?.voice ?? null),
     summary: s.summary,
     slots: { used: s.players.length, max: LIMITS.maxPlayers },
     buttons: boardButtons(s),

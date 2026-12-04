@@ -77,7 +77,8 @@ function buildRequest(c, { system, schema, input }) {
       body: {
         model: c.model,
         max_tokens: c.maxTokens,
-        system,
+        // системный промпт постоянный: кешируем (если он короче минимума кеша модели, API просто не кеширует)
+        system: [{ type: 'text', text: system, cache_control: { type: 'ephemeral' } }],
         thinking: { type: 'disabled' }, // ради скорости; у Haiku 5.5 допустимо при effort ≤ high
         output_config: { effort: c.effort, format: { type: 'json_schema', schema } },
         messages: [{ role: 'user', content: user }],

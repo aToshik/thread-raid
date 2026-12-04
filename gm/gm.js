@@ -234,6 +234,9 @@ export function validateScene(raw, req) {
   if (req.input.next.phase === 'ROOM') {
     const allowed = req.input.allowed_choices;
     const a = { id: r.choice_a_id, label: r.choice_a_label };
+    if (r.choice_a_id === undefined && r.choice_b_id === undefined) { // варианты больше не просим: действия выбирают игроки
+      return { scene: { scene_id: 'llm_' + hash32(req.seed).toString(36), title, text, modifier_id, roast, roast_target, choices: fb.choices }, repairs };
+    }
     const b = { id: r.choice_b_id, label: r.choice_b_label };
     if (allowed.includes(a.id) && allowed.includes(b.id) && a.id !== b.id) {
       choices = [a, b].map((c, i) => ({
@@ -272,12 +275,14 @@ export async function getGMScene(req, opts = {}) {
   let out;
   if (result.ok) {
     const { scene, repairs } = validateScene(result.data, req);
-    out = { scene, source: repairs.length ? 'llm_repaired' : 'llm', repairs, ms: result.ms, usage: result.usage, provider: result.provider, model: result.model };
+    // обрезка по длине не считается починкой: смысл ответа остался. Всё остальное заменено запасным текстом
+    const hard = repairs.filter((x) => !x.endsWith(':trimmed'));
+    out = { scene, source: hard.length ? 'llm_repaired' : 'llm', repairs, hard_repairs: hard, ms: result.ms, usage: result.usage, provider: result.provider, model: result.model };
   } else {
     out = { scene: fallbackScene(req), source: 'fallback', error: result.error, detail: result.detail, repairs: [], ms: result.ms };
   }
   if (typeof opts.log === 'function') {
-    try { opts.log({ event: 'gm_scene', provider: out.provider, model: out.model, usage: out.usage, source: out.source, error: out.error, repairs: out.repairs, ms: out.ms }); } catch (_) { /* логгер не должен ронять игру */ }
+    try { opts.log({ event: 'gm_scene', provider: out.provider, model: out.model, usage: out.usage, source: out.source, error: out.error, repairs: out.repairs, ms: out.ms, fields_from_fallback: (out.hard_repairs ?? []).map((x) => x.split(':')[0]) }); } catch (_) { /* логгер не должен ронять игру */ }
   }
   return out;
 }
@@ -305,6 +310,7 @@ export function toEngineAction(result, req, names, phaseSeq) {
       text: fit(s.text, LIMITS.text),
       modifier_id: s.modifier_id,
       roast: fit(substituteNames(s.roast, req.tokens, names), LIMITS.roast),
+      voice: result.source === 'llm' || result.source === 'llm_repaired' ? 'llm' : 'fallback',
       choices: (s.choices || []).map((c) => ({ id: c.id, label: fit(c.label, LIMITS.label) })),
     },
     meta: { source: result.source, provider: result.provider, model: result.model, usage: result.usage, error: result.error, repairs: result.repairs, ms: result.ms },
