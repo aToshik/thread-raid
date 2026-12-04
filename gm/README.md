@@ -65,7 +65,7 @@ const chronicle = renderChronicle(reports, { names, outcome, match_id, epilogue 
 
 Длина считается в UTF-16 (`str.length`), как в Telegram. Модуль убирает из текстов LLM разметку (`<>*_[]` и подобное), так что в rich message можно вставлять как есть. Имена из `names` тоже чистятся, но при HTML-рендере всё равно прогоняйте строки через `escapeHtml`.
 
-## LLM: Claude Haiku 5.5
+## LLM: Claude Haiku 5.5 (провайдер по умолчанию)
 
 - Модель `claude-haiku-5-5`, raw HTTP на `/v1/messages`: SDK в Serverless не поставить, потому что там нет npm.
 - `thinking: { type: 'disabled' }` и `effort: 'low'` ради скорости. У Haiku 5.5 thinking можно выключить только при effort не выше `high`, у нас `low`.
@@ -74,12 +74,31 @@ const chronicle = renderChronicle(reports, { names, outcome, match_id, epilogue 
 - Таймаут 3 с через `AbortController` и `setTimeout`, если они есть в рантайме. `stop_reason: refusal` и `max_tokens` уходят в фоллбэк. Серверного фоллбэка на другую модель у Haiku 5.5 нет, поэтому запасной пул обязателен.
 - Цена: $0.10 / $0.50 за миллион токенов. Вызов около 2 тыс. токенов на вход и 200 на выход, то есть примерно $0.0003 за сцену. Весь плейтест обойдётся в центы.
 
+## Выбор провайдера (`.env`)
+
+Провайдер переключается без правки кода: `GM_PROVIDER` и ключ. Шаблон в `.env.example`, сам `.env` в `.gitignore`.
+
+| `GM_PROVIDER` | Модель по умолчанию | Ключ | Заметка |
+|---|---|---|---|
+| `anthropic` (по умолчанию) | `claude-haiku-5-5` | `ANTHROPIC_API_KEY` | $0.10 / $0.50 за 1M токенов |
+| `gemini` | `gemini-2.5-flash-lite` | `GEMINI_API_KEY` | есть бесплатный уровень; на нём Google может учиться на запросах |
+| `groq` | `openai/gpt-oss-20b` | `GROQ_API_KEY` | бесплатно, но 8K токенов в минуту: хватает на 2 вызова в минуту |
+| `openrouter` | `openai/gpt-oss-120b:free` | `OPENROUTER_API_KEY` | 50 запросов в день бесплатно |
+| `mistral` | `mistral-small-latest` | `MISTRAL_API_KEY` | платный API |
+| `cloudflare` | `@cf/meta/llama-3.1-8b-instruct-fp8-fast` | `CLOUDFLARE_API_TOKEN` + `CLOUDFLARE_ACCOUNT_ID` | 10K neurons в день бесплатно, русский слабый |
+| `ollama` | `qwen3:8b` | не нужен | локально, `localhost:11434`; на CPU/Mac в 3 с обычно не уложиться, поднимите `GM_TIMEOUT_MS` |
+| `openai` | `gpt-5-mini` | `OPENAI_API_KEY` | любой OpenAI-совместимый endpoint через `GM_BASE_URL` |
+
+Дополнительно: `GM_MODEL`, `GM_TIMEOUT_MS`, `GM_MAX_TOKENS`, `GM_BASE_URL`, `GM_API_KEY` (общий ключ). В коде: `getGMAction(report, ctx, { fetch, provider: 'gemini', apiKey })`; без явных опций читаются переменные окружения, а в Serverless передайте `env` объектом: `{ fetch, env: secrets }`. Что бы ни случилось (нет ключа, 429, таймаут, мусор), игрок получит сцену из запасного пула, а `meta.provider` и `meta.model` покажут, кто отвечал. Прогон `node scripts/smoke.mjs 20` печатает задержку, долю фоллбэков и цену рейда для выбранного провайдера.
+
+Имена игроков в LLM не уходят ни к одному провайдеру, поэтому бесплатные уровни, где провайдер учится на запросах, не раскрывают личных данных.
+
 ## Что проверить на живом боте (Stage 0)
 
 1. **Где хранить API-ключ в Serverless.** В документации [Telegram Serverless](https://core.telegram.org/bots/serverless.md) не описано, где лежат секреты. Запасной вариант: таблица в SQLite, куда ключ кладёт админ-команда бота.
 2. **Есть ли `setTimeout` и `AbortController` в изоляте.** Если нет, таймаут в 3 с не сработает, и мы ждём ответа `fetch` столько, сколько он идёт. Тогда нужен `opts.timeoutMs` на стороне SDK `fetch`, если он есть, или GM должен отвечать вторым сообщением.
 3. **Первый вызов дольше.** Новая схема компилируется на стороне API, дальше кэш на 24 часа. Поэтому `warmupGM()` стоит вызывать при создании лобби.
-4. **Задержка.** `ANTHROPIC_API_KEY=... node gm/scripts/smoke.mjs 20` покажет p50/p95 и долю фоллбэков. Если p95 больше 3 с, можно поднять таймаут до 5 с: игроки всё равно ждут смены фазы.
+4. **Задержка.** `GM_PROVIDER=... <KEY>=... node gm/scripts/smoke.mjs 20` покажет p50/p95 и долю фоллбэков. Если p95 больше 3 с, можно поднять таймаут до 5 с: игроки всё равно ждут смены фазы.
 
 ## Идеи на потом (не в MVP)
 

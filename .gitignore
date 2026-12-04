@@ -1,4 +1,6 @@
 .env
+.env.*
+!.env.example
 *.env
 spikes/stage0/results.jsonl
 node_modules/
