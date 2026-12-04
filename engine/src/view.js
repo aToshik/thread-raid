@@ -139,7 +139,7 @@ export function buildPersonalViewModel(s, userId) {
       lines: canJoin
         ? ['Ты ещё не в отряде. Выбери класс:', ...Object.values(ARCHETYPES).map((x) => `${x.emoji} ${x.label}: ${x.desc}`)]
         : ['Отряд уже в бою, следи за доской.'],
-      buttons: canJoin ? [Object.values(ARCHETYPES).map((a) => b(`${a.emoji} ${a.label}`, 'J', a.code))] : [],
+      buttons: [...(canJoin ? [Object.values(ARCHETYPES).map((a) => b(`${a.emoji} ${a.label}`, 'J', a.code))] : []), [b('✖ Закрыть', 'C')]],
     };
   }
   const a = ARCHETYPES[me.arch];
@@ -161,7 +161,9 @@ export function buildPersonalViewModel(s, userId) {
   }
   if (s.phase === 'LOBBY') {
     buttons.push(Object.values(ARCHETYPES).map((x) => b(`${x.code === a.code ? '● ' : ''}${x.emoji} ${x.label}`, 'J', x.code)));
-    buttons.push([b('🚪 Выйти', 'L')]);
+    buttons.push([b('🚪 Выйти', 'L'), b('✖ Закрыть', 'C')]);
+  } else {
+    buttons.push([b('✖ Закрыть', 'C')]);
   }
   return { joined: true, me: partyRow(s, me), lines, buttons };
 }

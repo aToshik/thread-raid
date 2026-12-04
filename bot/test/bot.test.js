@@ -16,7 +16,10 @@ function harness({ fail = {} } = {}) {
   const api = async (method, params) => {
     calls.push({ method, params });
     if (fail[method]) return { ok: false, error_code: fail[method], description: 'Bad Request: INPUT_MEDIA_WIDGET_NOT_ALLOWED' };
-    if (/^send/.test(method)) return { ok: true, result: { message_id: ++msgId, chat: { id: params.chat_id } } };
+    if (/^send/.test(method)) {
+      const eph = params.ephemeral_message_parameters ? { ephemeral_message_id: ++msgId } : {};
+      return { ok: true, result: { message_id: params.ephemeral_message_parameters ? 0 : ++msgId, chat: { id: params.chat_id }, ...eph } };
+    }
     return { ok: true, result: true };
   };
   const store = createMemoryStore();
@@ -24,7 +27,7 @@ function harness({ fail = {} } = {}) {
   const bot = createBot({ api, store, now: () => t, log: (e) => logs.push(e), botUsername: 'threadraid_gm_bot' });
   let upd = 0;
   const msg = (from, text) => bot.handleUpdate({ update_id: ++upd, message: { message_id: ++msgId, from, chat: { id: CHAT, type: 'group' }, text } });
-  const lastBoard = () => [...calls].reverse().find((c) => c.method === 'sendRichMessage' || c.method === 'sendMessage' && c.params.reply_markup || c.method === 'editMessageText');
+  const lastBoard = () => [...calls].reverse().find((c) => c.method === 'sendRichMessage' || c.method === 'sendMessage' && c.params.reply_markup && !c.params.ephemeral_message_parameters || c.method === 'editMessageText');
   const buttons = () => {
     const html = lastBoard().params.rich_message?.html ?? '';
     return [...html.matchAll(/data="([^"]+)">([^<]+)</g)].map((m) => ({ data: m[1].replace(/&amp;/g, '&'), text: m[2] }));
@@ -240,4 +243,62 @@ test('поток кликов втроём на Mac (deferBoard): ответ н�
   assert.ok(calls.some((c) => c.method === 'sendMessage' && String(c.params.text).startsWith('📜')), 'хроника отправлена');
   const sends = calls.filter((c) => c.method === 'sendRichMessage').length;
   assert.equal(sends, 1, 'доска правится на месте');
+});
+
+test('закрепление доски: pinChatMessage без уведомления, отказ прав обрабатывается один раз', async () => {
+  const h = harness({ fail: { sendWidget: 400 } });
+  await h.msg(users[0], '/raid');
+  const pin = h.calls.find((c) => c.method === 'pinChatMessage');
+  assert.ok(pin, 'доска закреплена');
+  assert.equal(pin.params.disable_notification, true);
+  assert.equal((await h.row()).board.pin, 'ok');
+
+  const d = harness({ fail: { sendWidget: 400, pinChatMessage: 400 } });
+  await d.msg(users[0], '/raid');
+  assert.equal((await d.row()).board.pin, 'denied');
+  d.advance(5000); await d.bot.sweep();
+  assert.equal(d.calls.filter((c) => c.method === 'pinChatMessage').length, 1, 'не долбим повторно');
+  const hints = d.calls.filter((c) => c.method === 'sendMessage' && /Закреплять сообщения/.test(c.params.text || ''));
+  assert.equal(hints.length, 1, 'подсказка про права ровно одна');
+});
+
+test('смена фазы: баннер отдельным сообщением, затем он удаляется', async () => {
+  const h = harness({ fail: { sendWidget: 400 } });
+  await h.msg(users[0], '/raid');
+  await h.click(users[0], /Разбойник/);
+  await h.click(users[0], /Старт/);
+  const banner = h.calls.find((c) => c.method === 'sendMessage' && /Комната 1 из 3/.test(c.params.text || ''));
+  assert.ok(banner, 'баннер комнаты 1');
+  assert.equal((await h.row()).meta.bannerMsg.id > 0, true);
+  h.advance(13000); await h.bot.sweep();
+  assert.ok(h.calls.some((c) => c.method === 'deleteMessage'), 'баннер удалён');
+  assert.equal((await h.row()).meta.bannerMsg, null);
+});
+
+test('«Мой герой»: кнопка Закрыть удаляет меню, повторное открытие заменяет, фаза чистит старое', async () => {
+  const h = harness({ fail: { sendWidget: 400 } });
+  await h.msg(users[0], '/raid');
+  await h.click(users[0], /Клирик/);
+  await h.click(users[0], /Мой герой/);
+  const eph1 = h.calls.filter((c) => c.method === 'sendMessage' && c.params.ephemeral_message_parameters).pop();
+  const flat = eph1.params.reply_markup.inline_keyboard.flat();
+  const closeBtn = flat.find((b) => /Закрыть/.test(b.text));
+  assert.ok(closeBtn, 'есть кнопка Закрыть');
+  const id1 = (await h.row()).meta.eph[users[0].id].id;
+  // повторное открытие: старое удаляется
+  await h.click(users[0], /Мой герой/);
+  const id2 = (await h.row()).meta.eph[users[0].id].id;
+  assert.notEqual(id1, id2);
+  assert.ok(h.calls.some((c) => c.method === 'deleteEphemeralMessage' && c.params.ephemeral_message_id === id1), 'прошлое меню заменено');
+  // закрыть
+  const closeBtn2 = h.calls.filter((c) => c.method === 'sendMessage' && c.params.ephemeral_message_parameters).pop().params.reply_markup.inline_keyboard.flat().find((b) => /Закрыть/.test(b.text));
+  await h.bot.handleUpdate({ update_id: 777, callback_query: { id: 'c', from: users[0], data: closeBtn2.callback_data, message: { message_id: 0, ephemeral_message_id: id2, chat: { id: CHAT } } } });
+  assert.ok(h.calls.some((c) => c.method === 'deleteEphemeralMessage' && c.params.ephemeral_message_id === id2), 'закрыто по кнопке');
+  assert.equal((await h.row()).meta.eph[users[0].id], undefined);
+  // автоудаление по смене фазы
+  await h.click(users[0], /Мой герой/);
+  const id3 = (await h.row()).meta.eph[users[0].id].id;
+  await h.click(users[0], /Старт/);
+  await h.bot.sweep();
+  assert.ok(h.calls.some((c) => c.method === 'deleteEphemeralMessage' && c.params.ephemeral_message_id === id3), 'меню убрано при смене фазы');
 });
