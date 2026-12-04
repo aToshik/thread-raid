@@ -15,6 +15,7 @@ import { dirname, join, resolve } from 'node:path';
 import { createBot, COMMANDS } from '../../core/bot.js';
 import { createSqliteStore } from './sqlite-store.mjs';
 import { loadEnvFiles, keyHint } from './env.mjs';
+import { makeScrub } from './mask.mjs';
 import { resolveLLMConfig } from '../../../gm/index.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -31,7 +32,7 @@ if (!TOKEN || !/^\d+:[\w-]{30,}$/.test(TOKEN)) {
   process.exit(1);
 }
 const secrets = [TOKEN, AKEY].filter(Boolean);
-const scrub = (x) => secrets.reduce((s, k) => s.split(k).join('***'), String(x));
+const scrub = makeScrub(secrets);
 mkdirSync(DATA, { recursive: true });
 const LOG = join(DATA, 'bot.log');
 const log = (rec) => {

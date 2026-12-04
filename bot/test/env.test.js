@@ -35,3 +35,14 @@ test('keyHint: подсказки без вывода ключа', () => {
   assert.match(keyHint('sk-ant-“abc'), /непечатные/);
   assert.ok(!keyHint('sk-ant-секрет').includes('секрет'));
 });
+
+test('makeScrub: точные значения и шаблоны ключей, заголовки и URL Telegram', async () => {
+  const { makeScrub } = await import('../adapters/mac/mask.mjs');
+  const scrub = makeScrub(['123456789:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA', 'sk-ant-api03-TESTKEY']);
+  const out = scrub(JSON.stringify({
+    url: 'https://api.telegram.org/bot123456789:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/getMe',
+    h: { 'x-api-key': 'sk-ant-api03-TESTKEY', authorization: 'Bearer abc.def' },
+    other: 'sk-ant-api03-OTHERKEYVALUE12345 и 987654321:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB',
+  }));
+  for (const bad of ['AAAAAAAA', 'TESTKEY', 'OTHERKEY', 'BBBBBBBB', 'abc.def']) assert.ok(!out.includes(bad), `утекло ${bad}: ${out}`);
+});
