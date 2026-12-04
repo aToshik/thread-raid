@@ -4,6 +4,8 @@ import {
   createMatch, reduce, checkDeadlines, nextDeadline, buildBoardViewModel, buildPersonalViewModel,
   toWidgetData, renderBoardHtml, buttonToAction, utf8Bytes, encodeButton, decodeButton, MAX_BYTES, content,
 } from '../src/index.js';
+import { simulateFight } from '../src/combat.js';
+import { makeRng } from '../src/rng.js';
 
 const T0 = Date.UTC(2026, 11, 4, 12, 0);
 const MIN = 60e3;
@@ -97,7 +99,8 @@ function playFullMatch(seed, { counter = true } = {}) {
     const pre = counter ? content.BOSS_INTENTS[s.boss.intent].counter : 'AGGRO';
     for (const u of users.slice(0, 3)) {
       if (s.phase !== 'BOSS') break;
-      const r = act(s, u === '102' ? { type: 'READY', userId: u } : { type: 'PRESET', userId: u, preset: pre }, now);
+      if (u !== '102') { const p = act(s, { type: 'PRESET', userId: u, preset: pre }, now); s = p.state; events.push(...p.events); }
+      const r = act(s, { type: 'READY', userId: u }, now);
       s = r.state; events.push(...r.events);
     }
   }
@@ -320,7 +323,7 @@ test('доска экранирует HTML в именах игроков', () =
 // ------------------------------------------------------------ фазз
 
 test('фазз: 300 матчей со случайными действиями и временем сохраняют инварианты', () => {
-  const types = ['JOIN', 'LEAVE', 'START', 'PRESET', 'VOTE', 'READY', 'CANCEL'];
+  const types = ['JOIN', 'LEAVE', 'START', 'PRESET', 'VOTE', 'READY', 'CANCEL', 'SKILL', 'TARGET'];
   for (let m = 0; m < 300; m++) {
     let x = m * 7919 + 1;
     const rnd = (n) => { x = (x * 1103515245 + 12345) % 2147483648; return x % n; };
@@ -334,6 +337,7 @@ test('фазз: 300 матчей со случайными действиями 
       const a = {
         type, userId: users[rnd(4)], name: 'F', arch: Object.keys(content.ARCHETYPES)[rnd(3)],
         preset: Object.keys(content.PRESETS)[rnd(3)], choice: rnd(2) ? 'A' : 'B',
+        slot: String(rnd(3)), target: rnd(2) ? 'BOSS' : 'ADDS',
         phaseSeq: rnd(5) === 0 ? s.phaseSeq - 1 : s.phaseSeq,
       };
       const r = reduce(s, a, now);
@@ -345,4 +349,77 @@ test('фазз: 300 матчей со случайными действиями 
     while (s.phase !== 'SUMMARY') { s = checkDeadlines(s, s.deadline).state; checkInvariants(s); }
     assert.ok(s.outcome);
   }
+});
+
+// ------------------------------------------------------------ приёмы и цели в бою с боссом
+
+function toBoss(n = 2) {
+  let s = act(lobby(n), { type: 'START', userId: '101' }).state;
+  while (s.phase === 'ROOM') s = checkDeadlines(s, s.deadline).state;
+  return s;
+}
+
+test('приёмы: выбор, перезарядка на следующий раунд, только в бою с боссом', () => {
+  let s = act(lobby(2), { type: 'START', userId: '101' }).state;
+  assert.equal(reduce(s, { type: 'SKILL', userId: '101', slot: '1' }, T0).error.code, 'WRONG_PHASE');
+  s = toBoss(2);
+  assert.equal(s.phase, 'BOSS');
+  const arch = s.players[0].arch;
+  s = act(s, { type: 'SKILL', userId: '101', slot: '1' }).state;
+  assert.equal(s.players[0].skill, content.SKILLS[arch][0].id);
+  assert.equal(reduce(s, { type: 'SKILL', userId: '101', slot: '9' }, T0).error.code, 'BAD_ARG');
+  assert.equal(reduce(s, { type: 'TARGET', userId: '101', target: 'MOON' }, T0).error.code, 'BAD_ARG');
+  // выбор не закрывает раунд, закрывает только «Готов» от всех
+  s = act(s, { type: 'TARGET', userId: '101', target: 'ADDS' }).state;
+  assert.equal(s.phase, 'BOSS');
+  s = act(s, { type: 'READY', userId: '101' }).state;
+  assert.equal(s.phase, 'BOSS');
+  const seq = s.phaseSeq;
+  s = act(s, { type: 'READY', userId: '102' }).state;
+  assert.equal(s.phaseSeq, seq + 1, 'раунд закрылся, когда оба готовы');
+  if (s.phase === 'BOSS') {
+    assert.equal(s.players[0].skill, null, 'выбор раунда сбрасывается');
+    assert.equal(s.players[0].skillCd, 1, 'приём отдыхает');
+    assert.equal(reduce(s, { type: 'SKILL', userId: '101', slot: '1' }, T0).error.code, 'COOLDOWN');
+    assert.equal(act(s, { type: 'SKILL', userId: '101', slot: '0' }).state.players[0].skill, null);
+    s = act(act(s, { type: 'READY', userId: '101' }).state, { type: 'READY', userId: '102' }).state;
+    if (s.phase === 'BOSS') assert.equal(s.players[0].skillCd, 0, 'к третьему раунду приём вернулся');
+  }
+});
+
+test('приёмы и цели: у каждого приёма видимый эффект в симуляции', () => {
+  const mk = (arch, skill, target = 'BOSS', n = 3) => {
+    const heroes = [{ id: 'a', arch, preset: 'DEFEND', hp: content.ARCHETYPES[arch].hp, maxHp: content.ARCHETYPES[arch].hp, skill, target },
+      { id: 'b', arch: 'BLADE', preset: 'AGGRO', hp: 100, maxHp: 100, skill: null, target }, { id: 'c', arch: 'SPARK', preset: 'FOCUS', hp: 90, maxHp: 90, skill: null, target }];
+    const enemies = [{ key: 'BOSS', hp: 500, maxHp: 500, atk: 30, def: 4, isBoss: true },
+      { key: 'ADD1', hp: content.ADDS.hp, maxHp: content.ADDS.hp, atk: 9, def: 2, isAdd: true }];
+    return simulateFight({ heroes, enemies, effects: [], rng: makeRng({ rng: 7 }), ticks: 5, intent: 'SMASH', partySize: n });
+  };
+  const base = mk('GUARD', null);
+  const taunt = mk('GUARD', 'TAUNT');
+  const takenBy = (r, id) => r.stats[id].taken;
+  const hitsOn = (r, id) => r.log.filter((e) => e.kind === 'hit' && e.dst === id).length;
+  assert.ok(hitsOn(taunt, 'a') > hitsOn(base, 'a'), 'Заслон: в Воина летит больше ударов');
+  assert.ok(takenBy(taunt, 'b') + takenBy(taunt, 'c') < takenBy(base, 'b') + takenBy(base, 'c'), 'Заслон: остальные целее');
+  const rally = mk('GUARD', 'RALLY');
+  assert.ok(rally.stats.b.dmg > base.stats.b.dmg, 'Клич усиливает союзников');
+  const early = (r) => r.log.filter((e) => (e.kind === 'hit' || e.kind === 'crit') && e.src === 'a' && e.t <= 2).reduce((x, e) => x + e.amount, 0);
+  assert.ok(early(mk('BLADE', 'RUSH')) > early(mk('BLADE', null)), 'Рывок бьёт сильнее в первые такты');
+  assert.ok(mk('SPARK', 'WARD').stats.a.taken < mk('SPARK', null).stats.a.taken, 'Щит снижает потери');
+  assert.ok(mk('SPARK', 'HOPE').stats.a.healed > mk('SPARK', null).stats.a.healed, 'Свет надежды лечит');
+  assert.ok(mk('BLADE', 'SMOKE').log.some((e) => e.kind === 'miss'), 'Завеса даёт промахи');
+  const adds = mk('GUARD', null, 'ADDS');
+  assert.ok(adds.enemies.find((e) => e.isAdd).hp <= 0, 'цель «Прислужники» срубает слугу');
+  assert.ok(adds.stats.a.addsKilled + adds.stats.b.addsKilled + adds.stats.c.addsKilled >= 1);
+});
+
+test('меню боя: стойка, приём, цель, «Готов»; прямой подсказки контр-стойки нигде нет', () => {
+  const s = toBoss(2);
+  const pvm = buildPersonalViewModel(s, '101');
+  const texts = pvm.buttons.flat().map((b) => b.text).join(' | ');
+  for (const re of [/Ярость/, /Защита/, /Прицел/, /Без приёма/, /Король-лич/, /Прислужники/, /Готов/, /Закрыть/]) assert.match(texts, re);
+  const all = [pvm.lines.join('\n'), renderBoardHtml(buildBoardViewModel(s)).text].join('\n');
+  assert.doesNotMatch(all, /Лучший ответ/);
+  for (const p of Object.values(content.PRESETS)) assert.ok(!all.includes(`Лучший ответ: ${p.emoji}`));
+  for (const b of pvm.buttons.flat()) assert.ok(new TextEncoder().encode(b.data).length <= MAX_BYTES);
 });

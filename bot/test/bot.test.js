@@ -67,7 +67,7 @@ test('полный рейд вдвоём: виджет отклонён, дос�
   assert.equal(r.state.phase, 'BOSS');
   // босс: один выбирает пресет, второй молчит, раунд закрывает дедлайн через sweep
   while ((await h.row()).state.phase === 'BOSS') {
-    await h.click(users[0], /Защита/);
+    await h.click(users[0], /Готов/);
     h.advance(3 * 60e3 + 1000);
     await h.bot.sweep();
   }
@@ -172,7 +172,7 @@ test('HTML виджета укладывается в лимиты Telegram и �
     new Function('window', 'document', 'setTimeout', 'clearTimeout', script)({ TelegramWidget: W }, doc, () => 0, () => {});
     assert.ok(app.innerHTML.includes('<h1>'), `фаза ${st.phase}`);
     if (st.phase === 'ROOM') assert.match(app.innerHTML, /data-c="VA"/);
-    if (st.phase === 'BOSS') assert.match(app.innerHTML, /Лучший ответ/);
+    if (st.phase === 'BOSS') { assert.match(app.innerHTML, /Готовит/); assert.doesNotMatch(app.innerHTML, /Лучший ответ/); }
   }
 });
 

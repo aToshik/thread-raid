@@ -68,10 +68,8 @@ export function renderBoardRich(vm, opts = {}) {
   }
   if (vm.boss && vm.phase !== 'LOBBY') {
     out.push(p(`${vm.boss.emoji ?? '💀'} <b>${esc(vm.boss.name)}</b> ${bar(vm.boss.pct)} ${vm.boss.hp}/${vm.boss.maxHp}${vm.boss.enraged ? ' 🔥 ярость' : ''}`));
-    if (vm.boss.intent) {
-      const counter = content.PRESETS[vm.boss.intent.counter];
-      out.push(p(`⚠️ Готовит <b>«${esc(vm.boss.intent.label)}»</b>: ${esc(vm.boss.intent.hint)}. Лучший ответ: <b>${counter.emoji} ${esc(counter.label)}</b>`));
-    }
+    if (vm.boss.intent) out.push(p(`⚠️ Готовит <b>«${esc(vm.boss.intent.label)}»</b>: <i>${esc(vm.boss.intent.omen)}</i>`));
+    if (vm.boss.adds) out.push(p(`🦴 ${vm.boss.adds.count} × ${esc(vm.boss.adds.name)}: пока живы, босс прикрыт щитом`));
   }
   if (vm.phase !== 'SUMMARY') out.push(partyTable(vm));
   if (vm.vote) {
@@ -79,7 +77,7 @@ export function renderBoardRich(vm, opts = {}) {
     out.push(`<ul>${vm.vote.options.map((o) => `<li><b>${o.key} · ${esc(o.label)}</b>: ${esc(o.hint)}</li>`).join('')}</ul>`);
   }
   if (vm.phase === 'BOSS' || vm.phase === 'LOBBY') {
-    out.push(p(vm.phase === 'BOSS' ? '<b>Твой ход:</b> выбери стойку или оставь текущую' : '<b>Стойки</b> (меняются в любой момент кнопкой «⚙️ Мой герой»):'));
+    out.push(p(vm.phase === 'BOSS' ? '<b>Твой ход:</b> «⚙️ Мой ход»: стойка, приём класса и цель. Потом «✅ Готов»' : '<b>Стойки</b> (меняются в любой момент кнопкой «⚙️ Мой герой»):'));
     out.push(stanceList());
   }
   if ((vm.buffs.bossDmgPct || vm.buffs.bossHpPct) && vm.phase !== 'SUMMARY') {

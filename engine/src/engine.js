@@ -8,6 +8,7 @@ import { simulateFight } from './combat.js';
 import {
   SCHEMA_VERSION, ENGINE_VERSION, MODES, LIMITS, ARCHETYPES, PRESETS, DEFAULT_PRESET,
   MODIFIERS, CHOICES, ENEMIES, ROOM_SCALE, ROOM_RULES, SCENES, BOSS, BOSS_INTENTS, ROASTS,
+  SKILLS, SKILL_COOLDOWN_ROUNDS, SKILL_NONE, TARGETS, ADDS,
 } from './content.js';
 
 export const PHASES = ['LOBBY', 'ROOM', 'BOSS', 'SUMMARY'];
@@ -24,6 +25,7 @@ export const ERRORS = {
   NOT_LEADER: 'Это может только лидер рейда',
   NOT_ENOUGH: 'Нужен хотя бы один игрок',
   BAD_GM: 'Ответ GM не прошёл проверку',
+  COOLDOWN: 'Приём ещё перезаряжается, он вернётся в следующем раунде',
 };
 
 const clone = (x) => JSON.parse(JSON.stringify(x));
@@ -84,7 +86,8 @@ export function createMatch({ matchId, chatId = null, leaderId, mode = 'FAST', s
 /**
  * Применяет действие игрока или системы.
  * Действия игроков: { type, userId, name?, phaseSeq?, ...args }
- *   JOIN {arch}, LEAVE, START, CANCEL, PRESET {preset}, VOTE {choice:'A'|'B'}, READY
+ *   JOIN {arch}, LEAVE, START, CANCEL, PRESET {preset}, VOTE {choice:'A'|'B'}, READY,
+ *   SKILL {slot:'1'|'2'|'0'} и TARGET {target:'BOSS'|'ADDS'} (только бой с боссом)
  * Системные: { type:'GM_SCENE', phaseSeq, scene }
  * Перед действием движок сам закрывает просроченную фазу, поэтому поздний клик получит STALE.
  */
@@ -144,7 +147,29 @@ export function reduce(state, action, now) {
       if (!PRESETS[action.preset]) return fail('BAD_ARG');
       me.preset = action.preset;
       events.push({ type: 'PRESET_SET', userId: uid, preset: action.preset, phase: s.phase });
-      if (s.phase === 'BOSS') { me.acted = true; maybeCloseEarly(s, now, events); }
+      // в бою с боссом выбор несколько (стойка, приём, цель), поэтому раунд закрывает только «Готов» (READY)
+      return ok();
+    }
+    case 'SKILL': {
+      if (!me) return fail('NOT_IN_MATCH');
+      if (s.phase !== 'BOSS') return fail('WRONG_PHASE');
+      const slot = String(action.slot);
+      if (slot === SKILL_NONE) me.skill = null;
+      else {
+        const sk = SKILLS[me.arch].find((x) => x.slot === slot);
+        if (!sk) return fail('BAD_ARG');
+        if (me.skillCd > 0) return fail('COOLDOWN');
+        me.skill = sk.id;
+      }
+      events.push({ type: 'SKILL_SET', userId: uid, skill: me.skill });
+      return ok();
+    }
+    case 'TARGET': {
+      if (!me) return fail('NOT_IN_MATCH');
+      if (s.phase !== 'BOSS') return fail('WRONG_PHASE');
+      if (!TARGETS[action.target]) return fail('BAD_ARG');
+      me.target = action.target;
+      events.push({ type: 'TARGET_SET', userId: uid, target: me.target });
       return ok();
     }
     case 'READY': {
@@ -204,7 +229,7 @@ function newPlayer(id, name, arch) {
   const a = ARCHETYPES[arch];
   return {
     id, name: cleanName(name, id), arch, preset: DEFAULT_PRESET[arch],
-    hp: a.hp, maxHp: a.hp, acted: false, vote: null,
+    hp: a.hp, maxHp: a.hp, acted: false, vote: null, skill: null, skillCd: 0, target: 'BOSS',
     stats: { dmg: 0, bossDmg: 0, healed: 0, taken: 0, downs: 0 },
   };
 }
@@ -212,7 +237,7 @@ function newPlayer(id, name, arch) {
 function beginPhase(s, phase, step, now) {
   s.phase = phase; s.step = step; s.phaseSeq++;
   s.phaseStartedAt = now; s.deadline = now + phaseMs(s, phase);
-  for (const p of s.players) { p.acted = false; p.vote = null; }
+  for (const p of s.players) { p.acted = false; p.vote = null; p.skill = null; p.target = 'BOSS'; }
 }
 
 function openRoom(s, k, now, events) {
@@ -235,15 +260,16 @@ function openBoss(s, round, now, events) {
   const n = s.players.length;
   if (!s.boss) {
     const maxHp = Math.round(BOSS.hpByParty[Math.min(n, BOSS.hpByParty.length - 1)] * (1 + s.buffs.bossHpPct));
-    s.boss = { name: BOSS.name, hp: maxHp, maxHp, atk: BOSS.atkBase + BOSS.atkPerPlayer * n, def: BOSS.def, enraged: false, intent: null };
+    s.boss = { name: BOSS.name, hp: maxHp, maxHp, atk: BOSS.atkBase + BOSS.atkPerPlayer * n, def: BOSS.def, enraged: false, intent: null, adds: 0 };
   }
   const intents = Object.keys(BOSS_INTENTS).filter((i) => i !== s.boss.intent);
   s.boss.intent = rng.pick(intents);
   for (const p of s.players) if (p.hp <= 0) p.hp = Math.round(p.maxHp * BOSS.reviveHpPct);
+  s.boss.adds = ADDS.count(n);
   const it = BOSS_INTENTS[s.boss.intent];
   s.scene = {
     sceneId: `BOSS_${s.boss.intent}`, source: 'fallback', artTag: 'boss', enemy: null,
-    title: s.boss.name, text: it.text,
+    title: s.boss.name, text: it.omen,
     modifier: 'MOD_NONE', roast: s.scene?.roast ?? null, choices: [],
   };
   beginPhase(s, 'BOSS', round, now);
@@ -276,7 +302,7 @@ function tallyVotes(s, rng) {
 }
 
 function heroesFromPlayers(s) {
-  return s.players.filter((p) => p.hp > 0).map((p) => ({ id: p.id, arch: p.arch, preset: p.preset, hp: p.hp, maxHp: p.maxHp }));
+  return s.players.filter((p) => p.hp > 0).map((p) => ({ id: p.id, arch: p.arch, preset: p.preset, hp: p.hp, maxHp: p.maxHp, skill: p.skill, target: p.target }));
 }
 
 function applyFight(s, result, isBoss) {
@@ -292,6 +318,7 @@ function applyFight(s, result, isBoss) {
     fighters.push({
       user_id: p.id, archetype: p.arch, preset: p.preset, hp_before: hpBefore, hp_after: p.hp, max_hp: p.maxHp,
       dmg_dealt: st.dmg, healed: st.healed, downed: st.downed || (hpBefore <= 0), countered: st.countered, sat_out: !h,
+      skill: st.skill ?? null, target: isBoss ? (st.target ?? null) : null,
     });
   }
   return fighters;
@@ -348,17 +375,25 @@ function resolveBoss(s, now, events, byDeadline) {
   const intent = b.intent;
   const res = simulateFight({
     heroes: heroesFromPlayers(s),
-    enemies: [{ key: 'BOSS', name: b.name, hp: b.hp, maxHp: b.maxHp, atk: b.atk, def: b.def, isBoss: true, enraged: b.enraged }],
+    enemies: [
+      { key: 'BOSS', name: b.name, hp: b.hp, maxHp: b.maxHp, atk: b.atk, def: b.def, isBoss: true, enraged: b.enraged },
+      ...Array.from({ length: b.adds || 0 }, (_, i) => ({ key: `ADD${i + 1}`, name: ADDS.name, hp: ADDS.hp, maxHp: ADDS.hp, atk: ADDS.atk, def: ADDS.def, isAdd: true })),
+    ],
     effects: [MODIFIERS[s.scene.modifier].effects, { dmg_mult: { ALL: 1 + s.buffs.bossDmg } }],
     rng, ticks: LIMITS.ticksPerFight, intent, partySize: s.players.length,
   });
   const fighters = applyFight(s, res, true);
+  // перезарядка приёмов: потратил в этом раунде — недоступен в следующем
+  for (const p of s.players) {
+    const used = p.skill && res.heroes.some((h) => h.id === p.id);
+    p.skillCd = used ? SKILL_COOLDOWN_ROUNDS : Math.max(0, p.skillCd - 1);
+  }
   b.hp = res.enemies[0].hp; b.enraged = res.enemies[0].enraged || false;
   const killed = b.hp <= 0;
   const report = {
     phase: 'BOSS', step: r, outcome: killed ? 'WIN' : 'LOSS', choice_id: null, by_deadline: byDeadline,
     modifier_id: s.scene.modifier, scene_id: s.scene.sceneId, wiped: res.wiped, fighters,
-    boss: { intent, hp_before: hpBefore, hp_after: b.hp, max_hp: b.maxHp, enraged: b.enraged },
+    boss: { intent, hp_before: hpBefore, hp_after: b.hp, max_hp: b.maxHp, enraged: b.enraged, adds: b.adds || 0, adds_killed: res.enemies.filter((e) => e.isAdd && e.hp <= 0).length },
   };
   record(s, report, res.log, events, 'BOSS_ROUND_RESOLVED');
   if (killed) finish(s, 'VICTORY', now, events);

@@ -1,6 +1,6 @@
 // Слой представления. Движок ничего не знает о Telegram: отсюда выходит BoardViewModel,
 // а рендереры (rich-сообщение, HTML-виджет, простой текст) превращают его в конкретный формат.
-import { ARCHETYPES, PRESETS, MODIFIERS, CHOICES, BOSS_INTENTS, LIMITS } from './content.js';
+import { ARCHETYPES, PRESETS, MODIFIERS, CHOICES, BOSS_INTENTS, LIMITS, SKILLS, TARGETS, ADDS } from './content.js';
 import { encodeButton, utf8Bytes } from './protocol.js';
 
 const pct = (a, b) => (b > 0 ? Math.max(0, Math.min(100, Math.round((a / b) * 100))) : 0);
@@ -39,11 +39,13 @@ function lastResultView(s) {
     else lines.push('Отряд отступил. Босс стал крепче: +10% HP');
   } else {
     lines.push(`Босс: ${r.boss.hp_before} → ${r.boss.hp_after} HP${r.boss.enraged ? ' · в ярости' : ''}`);
+    if (r.boss.adds) lines.push(r.boss.adds_killed >= r.boss.adds ? `🦴 Слуги развеяны (${r.boss.adds_killed}/${r.boss.adds})` : `🦴 Слуг срублено: ${r.boss.adds_killed}/${r.boss.adds}`);
   }
   for (const f of r.fighters) {
     if (f.sat_out) { lines.push(`${ARCHETYPES[f.archetype].emoji} ${name(f.user_id)}: без сознания`); continue; }
     const bits = [`${f.dmg_dealt} урона`];
     if (f.healed) bits.push(`${f.healed} лечения`);
+    if (f.skill) { const sk = SKILLS[f.archetype].find((x) => x.id === f.skill); if (sk) bits.push(`${sk.emoji} ${sk.label}`); }
     if (f.countered) bits.push('контр!');
     if (f.downed) bits.push('без сил');
     lines.push(`${ARCHETYPES[f.archetype].emoji} ${name(f.user_id)}: ${bits.join(', ')}`);
@@ -78,7 +80,8 @@ export function buildBoardViewModel(s) {
         const it = s.boss.intent ? BOSS_INTENTS[s.boss.intent] : null;
         return {
           name: s.boss.name, emoji: '💀', hp: s.boss.hp, maxHp: s.boss.maxHp, pct: pct(s.boss.hp, s.boss.maxHp), enraged: s.boss.enraged,
-          intent: it && s.phase === 'BOSS' ? { id: s.boss.intent, label: it.label, hint: it.hint, counter: it.counter, counterLabel: PRESETS[it.counter].label } : null,
+          intent: it && s.phase === 'BOSS' ? { id: s.boss.intent, label: it.label, omen: it.omen } : null,
+          adds: s.phase === 'BOSS' && s.boss.adds ? { count: s.boss.adds, name: ADDS.name } : null,
         };
       })()
       : null,
@@ -118,8 +121,8 @@ function boardButtons(s) {
     }
     case 'BOSS':
       return [
-        Object.values(PRESETS).map((p) => b(`${p.emoji} ${p.label}`, 'P', p.code)),
-        [b('✅ Оставить стойку', 'R'), b('👥 Отряд', 'T')],
+        [b('⚙️ Мой ход', 'M')],
+        [b('✅ Готов', 'R'), b('👥 Отряд', 'T')],
       ];
     default:
       return [];
@@ -151,13 +154,28 @@ export function buildPersonalViewModel(s, userId) {
     `Стойка сейчас: ${cur.emoji} ${cur.label}`,
     ...Object.values(PRESETS).map((p) => `${p.emoji} ${p.label}: ${p.desc} (${p.hint})`),
   ];
-  if (s.phase === 'BOSS' && s.boss?.intent) {
-    const it = BOSS_INTENTS[s.boss.intent];
-    lines.push('', `💀 Лич готовит «${it.label}». Лучший ответ: ${PRESETS[it.counter].emoji} ${PRESETS[it.counter].label}`);
+  const skills = SKILLS[me.arch];
+  const curSkill = skills.find((x) => x.id === me.skill) ?? null;
+  if (s.phase === 'BOSS') {
+    if (s.boss?.intent) lines.push('', `💀 ${BOSS_INTENTS[s.boss.intent].omen}`);
+    lines.push('', `Приём: ${curSkill ? `${curSkill.emoji} ${curSkill.label}` : 'не выбран'}${me.skillCd > 0 ? ' (⏳ приёмы отдыхают в этом раунде)' : ''}`);
+    for (const x of skills) lines.push(`${x.emoji} ${x.label}: ${x.desc}`);
+    lines.push('После приёма он отдыхает раунд: решай, тратить сейчас или поберечь.');
+    lines.push('', `Цель: ${TARGETS[me.target].emoji} ${TARGETS[me.target].label}`);
+    for (const t of Object.values(TARGETS)) lines.push(`${t.emoji} ${t.label}: ${t.desc}`);
+    if (s.boss?.adds) lines.push(`Сейчас рядом с боссом: ${s.boss.adds} × ${ADDS.name}.`);
   }
   const buttons = [];
   if (s.phase !== 'SUMMARY') {
     buttons.push(Object.values(PRESETS).map((p) => b(`${p.code === cur.code ? '● ' : ''}${p.emoji} ${p.label}`, 'P', p.code)));
+  }
+  if (s.phase === 'BOSS') {
+    buttons.push([
+      ...skills.map((x) => b(`${x.id === me.skill ? '● ' : ''}${me.skillCd > 0 ? '⏳ ' : ''}${x.emoji} ${x.label}`, 'K', x.slot)),
+      b(`${!me.skill ? '● ' : ''}Без приёма`, 'K', '0'),
+    ]);
+    buttons.push(Object.values(TARGETS).map((t) => b(`${t.code === TARGETS[me.target].code ? '● ' : ''}${t.emoji} ${t.label}`, 'G', t.code)));
+    buttons.push([b(me.acted ? '✅ Готов (жду остальных)' : '✅ Готов', 'R')]);
   }
   if (s.phase === 'LOBBY') {
     buttons.push(Object.values(ARCHETYPES).map((x) => b(`${x.code === a.code ? '● ' : ''}${x.emoji} ${x.label}`, 'J', x.code)));

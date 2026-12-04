@@ -66,7 +66,12 @@ const ACK = {
   CANCEL: () => 'Рейд отменён',
   PRESET: (a) => { const x = content.PRESETS[a.preset]; return `Стойка ${x.emoji} ${x.label}: ${x.desc} (${x.hint})`; },
   VOTE: (a) => `Голос за ${a.choice} принят`,
-  READY: () => 'Оставляешь стойку, ждём остальных',
+  READY: () => 'Готов! Ждём остальных',
+  SKILL: (a) => {
+    if (a.slot === '0') return 'Приём не берёшь в этом раунде';
+    return 'Приём выбран, он отдохнёт раунд после боя';
+  },
+  TARGET: (a) => { const x = content.TARGETS[a.target]; return `Цель: ${x.emoji} ${x.label}`; },
 };
 
 const HELP = [
@@ -78,9 +83,9 @@ const HELP = [
   '/cancel — отменить рейд (только лидер)',
   '',
   'Как играть: выбери класс на доске (⚔️ Воин, 🗡 Разбойник, ✨ Клирик). Лидер жмёт «Старт».',
-  'В трёх комнатах голосуйте за вариант A или B. Потом бой с Королём-личом: он заранее показывает,',
-  'что готовит, и правильная стойка (🔥 Ярость, 🛡 Защита, 🎯 Прицел) даёт бонус.',
-  'Кнопка «⚙️ Мой герой» открывает личное меню, его видишь только ты.',
+  'В трёх комнатах голосуйте за вариант A или B. Потом бой с Королём-личом: читай намёки в описании,',
+  'выбирай стойку, приём класса (после него он отдыхает раунд) и цель: босс или его слуги.',
+  'Кнопки «⚙️ Мой герой» и «⚙️ Мой ход» открывают личное меню, его видишь только ты, закрывается крестиком.',
 ].join('\n');
 
 export function createBot(deps) {
@@ -280,6 +285,8 @@ export function createBot(deps) {
     const r = await chatApi(fresh, 'editEphemeralMessageText', {
       chat_id: eph.chatId, ephemeral_message_id: eph.id, receiver_user_id: userId, ...msg,
     });
+    const e = fresh.meta.eph?.[userId];
+    if (e && e.id === eph.id) e.at = now(); // пока игрок листает меню, не удаляем
     if (!r.ok && !/not modified/i.test(r.description || '')) log({ event: 'ephemeral_edit_failed', code: r.error_code, description: r.description });
     await save(fresh);
   }
