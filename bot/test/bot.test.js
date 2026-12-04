@@ -39,7 +39,8 @@ function harness({ fail = {} } = {}) {
   };
   const row = async () => store.get(CHAT);
   const act = async (from, id) => { const s = (await store.get(CHAT)).state; return bot.handleUpdate({ update_id: ++upd, callback_query: { id: `a${upd}`, from, data: `t1|${s.short}|${s.phaseSeq}|O${id}`, message: { message_id: msgId, chat: { id: CHAT } } } }); };
-  return { act, bot, calls, logs, msg, click, buttons, row, store, advance: (ms) => { t += ms; }, now: () => t };
+  const accept = async (...who) => { for (const u of who) { const s = (await store.get(CHAT)).state; if (s.phase !== 'INTERMISSION') break; await bot.handleUpdate({ update_id: ++upd, callback_query: { id: `n${upd}`, from: u, data: `t1|${s.short}|${s.phaseSeq}|N`, message: { message_id: msgId, chat: { id: CHAT } } } }); } };
+  return { accept, act, bot, calls, logs, msg, click, buttons, row, store, advance: (ms) => { t += ms; }, now: () => t };
 }
 
 test('полный рейд вдвоём: виджет отклонён, доска падает на rich, рейд доходит до хроники', async () => {
@@ -64,13 +65,19 @@ test('полный рейд вдвоём: виджет отклонён, дос�
     await h.act(users[1], 'COVER');
     r = await h.row();
     assert.equal(r.state.history.length, k);
+    assert.equal(r.state.phase, 'INTERMISSION', 'между раундами перерыв с итогом');
+    await h.accept(users[0], users[1]);
   }
+  r = await h.row();
   assert.equal(r.state.phase, 'BOSS');
+  h.advance(61e3); await h.bot.sweep(); // бюджет чата за минуту потрачен: доска догоняет после паузы
   // босс: один выбирает пресет, второй молчит, раунд закрывает дедлайн через sweep
   while ((await h.row()).state.phase === 'BOSS') {
     await h.click(users[0], /Готов/);
     h.advance(3 * 60e3 + 1000);
     await h.bot.sweep();
+    if ((await h.row()).state.phase === 'INTERMISSION') { h.advance(41e3); await h.bot.sweep(); } // никто не принял: перерыв закрывает таймаут
+    h.advance(5000); await h.bot.sweep();
   }
   r = await h.row();
   assert.equal(r.state.phase, 'SUMMARY');
@@ -177,21 +184,31 @@ test('HTML виджета укладывается в лимиты Telegram и �
   }
 });
 
-test('rich-доска: итог прошлой фазы сверху, системная строка в footer внизу, описания классов в лобби', async () => {
+test('rich-доска в перерыве: итог на месте карточки раунда, кто принял, потом снова обычная доска', async () => {
   const { renderBoardRich } = await import('../core/render-rich.js');
   let s = createMatch({ matchId: 'r', leaderId: '1', now: 0 });
   const lobby = renderBoardRich(buildBoardViewModel(s));
   assert.match(lobby, /танк в тяжёлой броне/);
   s = reduce(s, { type: 'JOIN', userId: '1', name: 'Аня', arch: 'BLADE' }, 1).state;
+  s = reduce(s, { type: 'JOIN', userId: '2', name: 'Борис', arch: 'GUARD' }, 1).state;
   s = reduce(s, { type: 'START', userId: '1' }, 2).state;
-  s = reduce(s, { type: 'VOTE', userId: '1', choice: 'A' }, 3).state; // комната 1 закрыта, открыта комната 2
-  const html = renderBoardRich(buildBoardViewModel(s));
-  const iScene = html.indexOf('<h3>'); const iFoot = html.indexOf('<footer>'); const iBtn = html.indexOf('<tg-button');
-  assert.ok(iScene >= 0 && iScene < iFoot && iFoot < iBtn, 'порядок: сцена → системная строка → кнопки');
-  assert.ok(!html.slice(0, iBtn).includes('📜'), 'итог раунда не живёт на доске, он уходит отдельной карточкой');
-  assert.match(html.slice(iBtn), /📜 Итог/, 'на доске есть кнопка «📜 Итог»');
-  assert.match(html.slice(iFoot), /Комната 2 из 3 · ⏳/);
-  assert.ok(!html.slice(0, iFoot).includes('⏳'), 'дедлайн только в системной строке');
+  s = reduce(s, { type: 'ROOM_ACT', userId: '1', act: 'STRIKE' }, 3).state;
+  s = reduce(s, { type: 'ROOM_ACT', userId: '2', act: 'COVER' }, 4).state;
+  assert.equal(s.phase, 'INTERMISSION');
+  let html = renderBoardRich(buildBoardViewModel(s));
+  const iLast = html.indexOf('Итог комнаты 1'); const iFoot = html.indexOf('<footer>'); const iBtn = html.indexOf('<tg-button');
+  assert.ok(iLast >= 0 && iLast < iFoot && iFoot < iBtn, 'порядок: итог → системная строка → кнопки');
+  assert.ok(!html.includes('<blockquote><i>'), 'сцены новой комнаты ещё нет');
+  assert.match(html.slice(iFoot), /Дальше: Комната 2 из 3 · приняли 0\/2/);
+  assert.match(html.slice(iBtn), /✅ Принять/);
+  s = reduce(s, { type: 'NEXT', userId: '1' }, 5).state;
+  html = renderBoardRich(buildBoardViewModel(s));
+  assert.match(html, /⌛/, 'видно, кто ещё не принял');
+  assert.match(html, /приняли 1\/2/);
+  s = reduce(s, { type: 'NEXT', userId: '2' }, 6).state;
+  html = renderBoardRich(buildBoardViewModel(s));
+  assert.ok(!html.includes('Итог комнаты 1'), 'итог исчез, на месте появилась карточка комнаты');
+  assert.match(html.slice(html.indexOf('<footer>')), /Комната 2 из 3 · ⏳/);
 });
 
 test('поток кликов втроём на Mac (deferBoard): ответ на клик первым, лимит чата не превышен, доска догоняет', async () => {
@@ -233,7 +250,7 @@ test('поток кликов втроём на Mac (deferBoard): ответ н�
     const s = (await store.get(CHAT)).state;
     for (const u of trio) {
       await press(u, 'M');
-      if (s.phase === 'ROOM') await press(u, 'VA'); else await press(u, 'PF');
+      if (s.phase === 'ROOM') await press(u, 'VA'); else if (s.phase === 'INTERMISSION') await press(u, 'N'); else await press(u, 'PF');
       await tick(300);
     }
     await tick(2000);
@@ -273,11 +290,8 @@ test('смена фазы: баннер отдельным сообщением,
   const banner = h.calls.find((c) => c.method === 'sendMessage' && /Комната 1 из 3/.test(c.params.text || ''));
   assert.ok(banner, 'баннер комнаты 1');
   assert.equal((await h.row()).meta.bannerMsgs[0].id > 0, true);
-  assert.match(banner.params.text, /📖/, 'в карточке старта есть завязка сюжета');
   h.advance(6000); await h.bot.sweep();
-  assert.ok(!h.calls.some((c) => c.method === 'deleteMessage'), 'завязку успевают прочесть: карточка живёт как итог раунда');
-  h.advance(30000); await h.bot.sweep();
-  assert.ok(h.calls.some((c) => c.method === 'deleteMessage'), 'карточка старта удалена');
+  assert.ok(h.calls.some((c) => c.method === 'deleteMessage'), 'баннер старта удалён за ~5,5 с');
   assert.equal((await h.row()).meta.bannerMsgs.length, 0);
 });
 
@@ -309,7 +323,7 @@ test('«Мой герой»: кнопка Закрыть удаляет меню
   assert.ok(h.calls.some((c) => c.method === 'deleteEphemeralMessage' && c.params.ephemeral_message_id === id3), 'меню убрано при смене фазы');
 });
 
-test('итог раунда: отдельная карточка с вкладом игроков, живёт дольше баннера, кнопка «📜 Итог» даёт всплывашку ≤200 символов', async () => {
+test('итог раунда: доска сама становится итогом, все принимают, новая комната появляется на её месте, лишних карточек нет', async () => {
   const h = harness({ fail: { sendWidget: 400 } });
   await h.msg(users[0], '/raid');
   await h.click(users[0], /Разбойник/);
@@ -317,23 +331,38 @@ test('итог раунда: отдельная карточка с вкладо
   await h.click(users[0], /Старт/);
   await h.act(users[0], 'STRIKE');
   await h.act(users[1], 'COVER');
-  const card = h.calls.find((c) => c.method === 'sendMessage' && /Итог комнаты 1/.test(c.params.text || ''));
-  assert.ok(card, 'карточка итога комнаты 1 отправлена');
-  assert.match(card.params.text, /Атаковать|Прикрыть/, 'в карточке вклад каждого игрока');
-  assert.match(card.params.text, /Комната 2 из 3/, 'и куда идём дальше');
-  assert.equal(card.params.parse_mode, 'HTML');
-  const msg = (await h.row()).meta.bannerMsgs.at(-1);
-  h.advance(10000); await h.bot.sweep();
-  assert.ok((await h.row()).meta.bannerMsgs.some((x) => x.id === msg.id), 'карточка итога ещё висит через 10 с');
-  h.advance(25000); await h.bot.sweep();
-  assert.ok(!(await h.row()).meta.bannerMsgs.some((x) => x.id === msg.id), 'и удаляется через 30 с');
-  // на доске итога нет, кнопка есть
-  const html = h.calls.filter((c) => c.method === 'sendRichMessage' || c.method === 'editMessageText').at(-1).params.rich_message.html;
-  assert.ok(!html.includes('Итог комнаты'), 'итога на доске нет');
-  const b = [...html.matchAll(/data="([^"]+)">([^<]+)</g)].find((m) => /Итог/.test(m[2]));
-  assert.ok(b, 'кнопка «📜 Итог» на доске');
+  const boardHtml = () => h.calls.filter((c) => c.method === 'sendRichMessage' || c.method === 'editMessageText').at(-1).params.rich_message.html;
+  assert.match(boardHtml(), /Итог комнаты 1/, 'доска показывает итог');
+  assert.match(boardHtml(), /✅ Принять/);
+  assert.ok(!h.calls.some((c) => c.method === 'sendMessage' && /Итог комнаты 1/.test(c.params.text || '')), 'отдельной карточки итога нет');
+  await h.accept(users[0]);
+  h.advance(5000); await h.bot.sweep();
+  assert.match(boardHtml(), /приняли 1\/2/);
+  await h.accept(users[1]);
+  assert.equal((await h.row()).state.phase, 'ROOM');
+  assert.ok(!/Итог комнаты 1/.test(boardHtml()), 'итог исчез');
+  const banner = h.calls.filter((c) => c.method === 'sendMessage' && /Комната 2 из 3/.test(c.params.text || '')).at(-1);
+  assert.ok(banner, 'короткий баннер ради уведомления о новой комнате');
+  // в комнате и в бою: кнопка «📜 Итог» открывает всплывашку ≤200 символов
+  const b = [...boardHtml().matchAll(/data="([^"]+)">([^<]+)</g)].find((m) => /Итог/.test(m[2]));
+  assert.ok(b, 'кнопка «📜 Итог» на доске комнаты');
   await h.bot.handleUpdate({ update_id: 9001, callback_query: { id: 'alert1', from: users[1], data: b[1].replace(/&amp;/g, '&'), message: { message_id: 1, chat: { id: CHAT } } } });
   const ans = h.calls.filter((c) => c.method === 'answerCallbackQuery' && c.params.callback_query_id === 'alert1').pop();
   assert.equal(ans.params.show_alert, true);
   assert.ok(ans.params.text.length <= 200 && /Итог комнаты 1/.test(ans.params.text));
+});
+
+test('перерыв: AFK не держит игру, таймаут открывает следующую комнату ленивым дедлайном', async () => {
+  const h = harness({ fail: { sendWidget: 400 } });
+  await h.msg(users[0], '/raid');
+  await h.click(users[0], /Разбойник/);
+  await h.click(users[1], /Воин/);
+  await h.click(users[0], /Старт/);
+  await h.act(users[0], 'STRIKE');
+  await h.act(users[1], 'COVER');
+  await h.accept(users[0]);
+  assert.equal((await h.row()).state.phase, 'INTERMISSION');
+  h.advance(41e3); await h.bot.sweep();
+  assert.equal((await h.row()).state.phase, 'ROOM');
+  assert.equal((await h.row()).state.step, 2);
 });

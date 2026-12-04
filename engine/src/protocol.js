@@ -20,6 +20,7 @@ const COMMANDS = {
   V: { action: 'VOTE', arg: (c) => ({ choice: c === 'A' || c === 'B' ? c : undefined }) },
   O: { action: 'ROOM_ACT', arg: (c) => ({ act: c }) }, // действие в комнате: arg = id из ROOM_ACTIONS (движок проверяет)
   R: { action: 'READY' },
+  N: { action: 'NEXT' }, // «▶ Дальше» в перерыве между раундами
   K: { action: 'SKILL', arg: (c) => ({ slot: c === '0' || c === '1' || c === '2' ? c : undefined }) },
   G: { action: 'TARGET', arg: (c) => ({ target: TARGET_BY_CODE[c] }) },
   M: { ui: 'MENU' }, // открыть личное эфемерное меню (класс, пресет)

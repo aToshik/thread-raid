@@ -10,6 +10,7 @@ function badgeFor(s) {
   switch (s.phase) {
     case 'LOBBY': return 'Сбор отряда';
     case 'ROOM': return `Комната ${s.step}/${s.rooms ?? LIMITS.rooms}`;
+    case 'INTERMISSION': return 'Перерыв';
     case 'BOSS': return `Босс · раунд ${s.step}/${s.bossRounds ?? LIMITS.bossRounds}`;
     default: return s.outcome === 'VICTORY' ? 'Победа' : s.outcome === 'DEFEAT' ? 'Поражение' : 'Рейд отменён';
   }
@@ -83,9 +84,13 @@ export function buildBoardViewModel(s) {
     matchId: s.matchId, short: s.short, version: s.version, phaseSeq: s.phaseSeq,
     phase: s.phase, step: s.step, outcome: s.outcome, mode: s.mode, daily: s.daily ?? null,
     limits: { rooms: s.rooms ?? LIMITS.rooms, bossRounds: s.bossRounds ?? LIMITS.bossRounds },
-    header: { title: s.phase === 'SUMMARY' ? (s.daily ? `Вылазка дня №${s.daily.no}` : 'Хроника рейда') : showScene ? sc.title : (s.daily ? `Вылазка дня №${s.daily.no}` : 'ThreadRaid'), badge: badgeFor(s) },
+    header: { title: s.phase === 'INTERMISSION' ? '📜 Итог раунда' : s.phase === 'SUMMARY' ? (s.daily ? `Вылазка дня №${s.daily.no}` : 'Хроника рейда') : showScene ? sc.title : (s.daily ? `Вылазка дня №${s.daily.no}` : 'ThreadRaid'), badge: badgeFor(s) },
+    pause: s.phase === 'INTERMISSION' && s.next ? {
+      next: s.next.phase === 'ROOM' ? `Комната ${s.next.step} из ${s.rooms ?? LIMITS.rooms}` : `Босс, раунд ${s.next.step} из ${s.bossRounds ?? LIMITS.bossRounds}`,
+      pressed: s.players.filter((p) => p.acted).length, total: s.players.length,
+    } : null,
     deadline: s.phase === 'SUMMARY' ? null : { at: s.deadline, soft: s.phase !== 'LOBBY' },
-    progress: active
+    progress: active || s.phase === 'INTERMISSION'
       ? { acted: s.players.filter((p) => p.acted).length, total: s.players.length, waitingFor: s.players.filter((p) => !p.acted).map((p) => p.name) }
       : null,
     scene: showScene
@@ -104,6 +109,7 @@ export function buildBoardViewModel(s) {
     party: s.players.map((p) => partyRow(s, p)),
     vote: s.phase === 'ROOM' ? { options: roomOptions(), secret: !!(arcSecret(sc.sceneId) ?? SECRET_PATHS[sc.sceneId]) } : null,
     buffs: { bossDmgPct: Math.round(s.buffs.bossDmg * 100), bossHpPct: Math.round(s.buffs.bossHpPct * 100) },
+    story: ARCS[s.arc?.id] ? { title: ARCS[s.arc.id].title, hook: ARCS[s.arc.id].hook } : null,
     last: lastResultView(s),
     roast: sc?.roast ?? s.lastResult?.roast ?? null,
     summary: s.summary,
@@ -131,6 +137,8 @@ function boardButtons(s) {
       rows.push([b('⚙️ Мой герой', 'M'), b('▶️ Старт', 'S')]);
       return rows;
     }
+    case 'INTERMISSION':
+      return [[b('✅ Принять', 'N')], [b('⚙️ Мой герой', 'M'), b('👥 Отряд', 'T')]];
     case 'ROOM':
       return [[b('⚙️ Мой ход', 'M'), b('👥 Отряд', 'T')], ...(s.lastResult ? [[b('📜 Итог', 'I')]] : [])];
     case 'BOSS':
@@ -211,7 +219,7 @@ export function buildPersonalViewModel(s, userId) {
 
 // ---------------------------------------------------------------- виджет
 
-const PHASE_IDX = { LOBBY: 0, ROOM: 1, BOSS: 2, SUMMARY: 3 };
+const PHASE_IDX = { LOBBY: 0, ROOM: 1, BOSS: 2, SUMMARY: 3, INTERMISSION: 4 };
 const ARCH_IDX = Object.keys(ARCHETYPES);
 const PRESET_IDX = Object.keys(PRESETS);
 const INTENT_IDX = Object.keys(BOSS_INTENTS);

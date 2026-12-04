@@ -4,3 +4,6 @@
 *.env
 spikes/stage0/results.jsonl
 node_modules/
+
+# данные бота на Mac: база рейдов и лог (токены маскируются, но всё равно не публикуем)
+bot/data/

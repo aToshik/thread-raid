@@ -62,10 +62,12 @@ test('карточка итога комнаты содержит сюжетны
   const vm = buildBoardViewModel(s);
   assert.ok(vm.last.lines.some((l) => l.startsWith('📖')));
   s = start({ arc: 'SWAMP' });
-  while (s.phase === 'ROOM' && s.step < 3) for (const u of users) s = reduce(s, { type: 'ROOM_ACT', userId: u, act: 'STRIKE' }, T0).state;
-  for (const u of users) s = reduce(s, { type: 'ROOM_ACT', userId: u, act: 'STRIKE' }, T0).state;
+  for (let k = 1; k <= 3; k++) {
+    for (const u of users) s = reduce(s, { type: 'ROOM_ACT', userId: u, act: 'STRIKE' }, T0).state;
+    if (k === 3) assert.ok(buildBoardViewModel(s).last.lines.some((l) => l.includes(ARCS.SWAMP.boss.motive)), 'мотив босса на доске-итоге перед боссом');
+    for (const u of users) s = reduce(s, { type: 'NEXT', userId: u }, T0).state;
+  }
   assert.equal(s.phase, 'BOSS');
-  assert.ok(buildBoardViewModel(s).last.lines.some((l) => l.includes(ARCS.SWAMP.boss.motive)));
   assert.equal(s.scene.text, ARCS.SWAMP.boss.omens[s.boss.intent], 'намёк на намерение босса из арки');
 });
 
@@ -97,4 +99,18 @@ test('старое состояние без арки работает как р
   const old = JSON.parse(JSON.stringify(s)); delete old.arc;
   assert.equal(storyContext(old, { phase: 'ROOM', step: 1 }), null);
   assert.ok(buildBoardViewModel(old));
+});
+
+test('доска: завязка в лобби и первой комнате, сюжетный бит и мотив босса на доске-итоге, финал в хронике', async () => {
+  const { renderBoardHtml } = await import('../src/index.js');
+  const arc = ARCS.KNIGHT;
+  let s = createMatch({ matchId: 'm', leaderId: '1', now: T0, seed: 's', arc: 'KNIGHT' });
+  s = reduce(s, { type: 'JOIN', userId: '1', name: 'P', arch: 'GUARD' }, T0).state;
+  assert.match(renderBoardHtml(buildBoardViewModel(s)).text, new RegExp(arc.title));
+  s = reduce(s, { type: 'START', userId: '1' }, T0).state;
+  assert.match(renderBoardHtml(buildBoardViewModel(s)).text, new RegExp(arc.hook.slice(0, 20)));
+  s = reduce(s, { type: 'ROOM_ACT', userId: '1', act: 'STRIKE' }, T0).state;
+  assert.equal(s.phase, 'INTERMISSION');
+  const html = renderBoardHtml(buildBoardViewModel(s)).text;
+  assert.match(html, /📖/);
 });

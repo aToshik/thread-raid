@@ -10,6 +10,7 @@ const esc = (t) => String(t ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').
 const p = (html) => `<p>${html}</p>`;
 
 function heading(vm) {
+  if (vm.phase === 'INTERMISSION') return `📜 ${esc(vm.last?.title ?? 'Итог раунда')}`;
   if (vm.phase === 'LOBBY') return vm.daily ? `📅 Вылазка дня №${vm.daily.no}` : '⚔️ Сбор отряда';
   if (vm.phase === 'ROOM') return `🚪 ${esc(vm.scene?.title ?? 'Комната')}`;
   if (vm.phase === 'BOSS') return `💀 ${esc(vm.scene?.title ?? vm.boss?.name ?? 'Босс')}`;
@@ -23,6 +24,8 @@ function systemLine(vm, opts) {
   if (vm.phase === 'LOBBY') bits.push(`Мест ${vm.slots.used}/${vm.slots.max}`);
   else if (vm.phase === 'ROOM') bits.push(`Комната ${vm.step} из ${vm.limits?.rooms ?? content.LIMITS.rooms}`);
   else if (vm.phase === 'BOSS') bits.push(`Босс, раунд ${vm.step} из ${vm.limits?.bossRounds ?? content.LIMITS.bossRounds}`);
+  else if (vm.phase === 'INTERMISSION') bits.push(`Дальше: ${vm.pause?.next ?? ''} · приняли ${vm.pause?.pressed ?? 0}/${vm.pause?.total ?? 0}`);
+  else if (vm.phase === 'INTERMISSION') bits.push(`Дальше: ${vm.pause?.next ?? ''} · приняли ${vm.pause?.pressed ?? 0}/${vm.pause?.total ?? 0}`);
   else bits.push('Рейд окончен');
   if (vm.deadline) bits.push(`⏳ ${formatDeadline(vm.deadline.at, opts.tzOffsetMin)}${vm.deadline.soft ? ' или когда сходят все' : ''}`);
   if (vm.progress?.waitingFor.length) bits.push(`ждём: ${vm.progress.waitingFor.map(esc).join(', ')}`);
@@ -52,14 +55,15 @@ export function renderBoardRich(vm, opts = {}) {
 
   // 1. Что было
   // итог раунда уходит отдельной карточкой (см. phaseBanner в bot.js); на доске остаётся кнопка «📜 Итог»
-  if (vm.last && vm.phase === 'SUMMARY') {
+  if (vm.last && (vm.phase === 'SUMMARY' || vm.phase === 'INTERMISSION')) {
     const roast = vm.roast ? `<br/>🎙 <i>${esc(vm.roast)}</i>` : '';
     out.push(`<blockquote expandable><b>📜 ${esc(vm.last.title)}</b><br/>${vm.last.lines.map(esc).join('<br/>')}${roast}</blockquote>`);
     out.push('<hr/>');
   }
 
-  // 2. Что происходит
+  // 2. Что происходит. Завязка сюжета висит в лобби и в первой комнате
   out.push(`<h3>${heading(vm)}</h3>`);
+  if (vm.story && (vm.phase === 'LOBBY' || (vm.phase === 'ROOM' && vm.step === 1 && !vm.last))) out.push(`<blockquote>📖 <b>${esc(vm.story.title)}</b><br/>${esc(vm.story.hook)}</blockquote>`);
   if (vm.scene && vm.phase !== 'SUMMARY') {
     out.push(`<blockquote><i>${esc(vm.scene.text)}</i></blockquote>`);
     if (vm.scene.modifier.id !== 'MOD_NONE') out.push(p(`${vm.scene.modifier.icon ?? '🌀'} <b>${esc(vm.scene.modifier.label)}</b>: ${esc(vm.scene.modifier.desc)}`));
@@ -67,7 +71,7 @@ export function renderBoardRich(vm, opts = {}) {
   if (vm.phase === 'LOBBY') {
     out.push(p(vm.daily
       ? `Одна общая вылазка в сутки: у всех чатов те же комнаты и тот же босс. ${vm.limits.rooms} комнаты и мини-босс, минут на 10. Выберите класс:`
-      : 'Кооперативный рейд на Короля-лича: три комнаты подземелья и бой с боссом. Выберите класс:'));
+      : `Кооперативный рейд: ${vm.limits.rooms} комнаты подземелья и бой с боссом. Выберите класс:`));
     out.push(`<ul>${Object.values(content.ARCHETYPES).map((a) => `<li>${a.emoji} <b>${esc(a.label)}</b>: ${esc(a.desc)}</li>`).join('')}</ul>`);
   }
   if (vm.boss && vm.phase !== 'LOBBY') {

@@ -27,11 +27,12 @@ export function renderBoardHtml(vm, opts = {}) {
   const L = [];
   // Сначала итог прошлой фазы, потом сцена (атмосфера курсивом), системная строка в самом низу
   // итог раунда уходит отдельной карточкой (см. phaseBanner в bot.js); на доске остаётся кнопка «📜 Итог»
-  if (vm.last && vm.phase === 'SUMMARY') {
+  if (vm.last && (vm.phase === 'SUMMARY' || vm.phase === 'INTERMISSION')) {
     const roast = vm.roast ? `\n🎙 <i>${esc(vm.roast)}</i>` : '';
     L.push(`<blockquote expandable><b>📜 ${esc(vm.last.title)}</b>\n${vm.last.lines.map(esc).join('\n')}${roast}</blockquote>`);
   }
   L.push(`<b>${esc(vm.header.title)}</b>`);
+  if (vm.story && (vm.phase === 'LOBBY' || (vm.phase === 'ROOM' && vm.step === 1 && !vm.last))) L.push(`📖 <b>${esc(vm.story.title)}</b>: ${esc(vm.story.hook)}`);
   if (vm.scene && vm.phase !== 'SUMMARY') {
     L.push(`<i>${esc(vm.scene.text)}</i>`);
     if (vm.scene.modifier.id !== 'MOD_NONE') L.push(`${vm.scene.modifier.icon ?? '🌀'} <b>${esc(vm.scene.modifier.label)}</b>: ${esc(vm.scene.modifier.desc)}`);
