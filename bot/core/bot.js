@@ -20,9 +20,22 @@ export const DEFAULT_CONFIG = Object.freeze({
   boardModes: ['widget', 'rich', 'html'],
   /** Не чаще одной правки доски за это время (лимит Telegram ≈20 отправок и правок в минуту на чат). */
   editGapMs: 4000,
+  /** Сколько вызовов в минуту бот сам себе разрешает в одном чате (у Telegram около 20). */
+  chatBudget: 16,
+  /** Запас из бюджета под личные меню игроков: доска его не трогает. */
+  reserve: 3,
+  /** true: доску рисует только sweep (Mac, есть интервал); false: сразу после ответа на клик (Serverless). */
+  deferBoard: false,
   tzOffsetMin: 180,
   sweepLimit: 20,
 });
+
+/** Короткий хэш строки, чтобы не слать правку с тем же содержимым. */
+function hash32(str) {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619); }
+  return (h >>> 0).toString(36);
+}
 
 const ACK = {
   JOIN: (a) => { const x = content.ARCHETYPES[a.arch]; return `Ты в отряде: ${x.emoji} ${x.label}, ${x.desc}. ${x.passive}`; },
@@ -60,14 +73,16 @@ export function createBot(deps) {
   // ------------------------------------------------------------ входная точка
 
   async function handleUpdate(u) {
-    await sweep();
+    // Сначала сам апдейт: ответ на клик должен уйти за пару секунд, иначе Telegram его отклонит.
+    // Просроченные фазы и отложенные доски догоняем после ответа.
     try {
-      if (u.message?.text) return await onMessage(u.message);
-      if (u.callback_query) return await onCallback(u.callback_query);
-      if (u.widget_query) return await onWidgetQuery(u.widget_query);
+      if (u.message?.text) await onMessage(u.message);
+      else if (u.callback_query) await onCallback(u.callback_query);
+      else if (u.widget_query) await onWidgetQuery(u.widget_query);
     } catch (e) {
       log({ event: 'handler_error', error: String(e?.stack || e) });
     }
+    await sweep();
   }
 
   /** Ленивые дедлайны и отложенные правки доски. Безопасно вызывать сколько угодно часто. */
@@ -78,9 +93,9 @@ export function createBot(deps) {
     for (const row of due) {
       try {
         const dl = checkDeadlines(row.state, t);
-        if (dl.changed) await commit(row, dl.state, dl.events);
-        else if (row.board?.dirty) { await flushBoard(row, true); await save(row); }
-        else await save(row); // пересчитать wakeAt
+        if (dl.changed) await commit(row, dl.state, dl.events, { inline: false });
+        await flushBoard(row);
+        await save(row);
       } catch (e) { log({ event: 'sweep_row_error', chatId: row.chatId, error: String(e?.stack || e) }); }
     }
   }
@@ -102,7 +117,7 @@ export function createBot(deps) {
       case 'board': {
         const row = await store.get(chatId);
         if (!row) return say(chatId, 'Рейда ещё не было. Начни: /raid');
-        await postBoard(row);
+        await resendBoard(row);
         return save(row);
       }
       case 'cancel': {
@@ -120,8 +135,7 @@ export function createBot(deps) {
     const chatId = m.chat.id;
     const existing = await store.get(chatId);
     if (existing && existing.state.phase !== 'SUMMARY') {
-      await say(chatId, 'Рейд уже идёт, вот доска 👇');
-      await postBoard(existing);
+      await resendBoard(existing);
       return save(existing);
     }
     const t = now();
@@ -130,12 +144,13 @@ export function createBot(deps) {
       chatId: String(chatId), chatType: m.chat.type, state,
       meta: { voters: [], lastVoters: [], recentTitles: [], recentSceneIds: [], gm: [] },
       // режим доски выбираем заново на каждый рейд: так виджет включится сам, когда Telegram его разрешит
-      board: { mode: null, msgId: null, dirty: false, editedAt: 0, retryAt: 0, failed: [] },
+      board: { mode: null, msgId: null, dirty: true, force: true, hash: null, editedAt: 0, retryAt: 0, failed: [], sent: [] },
+      outbox: [],
       wakeAt: null,
     };
     log({ event: 'match_created', chatId: String(chatId), mode, short: state.short });
     if (!gmOpts.disabled) warmupGM(gmOpts).catch(() => {});
-    await postBoard(row);
+    await flushBoard(row);
     await save(row);
   }
 
@@ -202,15 +217,16 @@ export function createBot(deps) {
   async function sendPersonal(row, q) {
     const pvm = buildPersonalViewModel(row.state, q.from.id);
     const msg = renderPersonalHtml(pvm);
-    const r = await api('sendMessage', {
+    const r = await chatApi(row, 'sendMessage', {
       chat_id: row.chatId, ...msg,
       ephemeral_message_parameters: { receiver_user_id: q.from.id, callback_query_id: q.id },
     });
+    await save(row);
     if (r.ok) return api('answerCallbackQuery', { callback_query_id: q.id });
     log({ event: 'ephemeral_failed', code: r.error_code, description: r.description });
     if (row.chatType === 'private') {
       await api('answerCallbackQuery', { callback_query_id: q.id });
-      return api('sendMessage', { chat_id: row.chatId, ...msg });
+      return chatApi(row, 'sendMessage', { chat_id: row.chatId, ...msg });
     }
     return api('answerCallbackQuery', { callback_query_id: q.id, text: pvm.lines.join('\n').slice(0, 200), show_alert: true });
   }
@@ -219,10 +235,11 @@ export function createBot(deps) {
     const fresh = await store.get(row.chatId);
     if (!fresh) return;
     const msg = renderPersonalHtml(buildPersonalViewModel(fresh.state, userId));
-    const r = await api('editEphemeralMessageText', {
+    const r = await chatApi(fresh, 'editEphemeralMessageText', {
       chat_id: eph.chatId, ephemeral_message_id: eph.id, receiver_user_id: userId, ...msg,
     });
     if (!r.ok && !/not modified/i.test(r.description || '')) log({ event: 'ephemeral_edit_failed', code: r.error_code, description: r.description });
+    await save(fresh);
   }
 
   function squadText(s) {
@@ -236,23 +253,24 @@ export function createBot(deps) {
 
   // ------------------------------------------------------------ применение нового состояния
 
-  async function commit(row, newState, events) {
+  /**
+   * Новое состояние рейда. Доска только помечается «грязной»: отрисует её flushBoard
+   * сразу (inline, Serverless) или следующий sweep (Mac, cfg.deferBoard), без задержки ответа на клик.
+   */
+  async function commit(row, newState, events, { inline = !cfg.deferBoard } = {}) {
     const old = row.state;
     row.state = newState;
     trackMeta(row, events);
     const opened = [...events].reverse().find((e) => e.type === 'PHASE_OPENED' && e.needsGmScene && e.phaseSeq === newState.phaseSeq);
     if (opened) await applyGm(row);
-    const phaseChanged = row.state.phaseSeq !== old.phaseSeq;
-    const ended = events.find((e) => e.type === 'MATCH_ENDED');
-    if (phaseChanged) {
+    row.board.dirty = true;
+    if (row.state.phaseSeq !== old.phaseSeq) {
+      row.board.force = true; // смена фазы: без паузы editGapMs
       log({ event: 'phase', chatId: row.chatId, phase: row.state.phase, step: row.state.step, by: events.some((e) => e.type === 'DEADLINE') ? 'deadline' : 'players' });
-      await postBoard(row);
-    } else {
-      row.board.dirty = true;
-      await flushBoard(row, false);
     }
+    if (events.some((e) => e.type === 'MATCH_ENDED')) await queueChronicle(row);
+    if (inline) await flushBoard(row);
     await save(row);
-    if (ended) await sendChronicle(row);
   }
 
   function trackMeta(row, events) {
@@ -291,7 +309,7 @@ export function createBot(deps) {
     if (action.scene.scene_id) row.meta.recentSceneIds = [...row.meta.recentSceneIds, action.scene.scene_id].slice(-12);
   }
 
-  async function sendChronicle(row) {
+  async function queueChronicle(row) {
     const s = row.state;
     if (s.outcome === 'CANCELLED' && !s.history.length) return;
     const names = Object.fromEntries(s.players.map((p) => [p.id, p.name]));
@@ -299,12 +317,18 @@ export function createBot(deps) {
     let epilogue;
     try { epilogue = (await getEpilogue(s.history, ctx, gmOpts)).epilogue; } catch { /* шаблон */ }
     const text = renderChronicle(s.history, { ...ctx, epilogue });
-    await say(row.chatId, `📜 ${text}`);
+    row.outbox = [...(row.outbox || []), ['sendMessage', { chat_id: row.chatId, text: `📜 ${text}` }]];
   }
 
   // ------------------------------------------------------------ доска
 
   function renderFor(mode, row) {
+    const out = renderRaw(mode, row);
+    out.hash = hash32(JSON.stringify(out.send[1]));
+    return out;
+  }
+
+  function renderRaw(mode, row) {
     const vm = buildBoardViewModel(row.state);
     if (mode === 'widget') {
       return {
@@ -332,24 +356,69 @@ export function createBot(deps) {
     };
   }
 
-  /** Новая доска внизу чата (смена фазы, /raid, /board). Старую удаляем, её кнопки и так устарели. */
-  async function postBoard(row) {
+  // Лимит Telegram ≈20 отправок и правок в минуту на группу, и он общий на всё: доску, эфемерные меню,
+  // удаления. Поэтому все вызовы в чат идут через chatApi: он ведёт счёт за последнюю минуту,
+  // а после 429 молчит до retry_after. Ответы на клики (answerCallbackQuery) в лимит чата не входят.
+
+  function budgetLeft(row, t) {
     const b = row.board;
-    const modes = b.mode ? [b.mode, ...cfg.boardModes.filter((x) => x !== b.mode)] : cfg.boardModes.filter((x) => !b.failed.includes(x));
-    const oldId = b.msgId;
+    b.sent = (b.sent || []).filter((x) => t - x < 60e3);
+    return cfg.chatBudget - b.sent.length;
+  }
+
+  async function chatApi(row, method, params) {
+    const b = row.board;
+    const t = now();
+    if (t < (b.retryAt || 0)) return { ok: false, error_code: 429, description: 'local: waiting retry_after', parameters: { retry_after: Math.ceil((b.retryAt - t) / 1000) } };
+    if (budgetLeft(row, t) <= 0) return { ok: false, error_code: 429, description: 'local: chat budget', parameters: { retry_after: 5 } };
+    b.sent.push(t);
+    const r = await api(method, params);
+    if (!r.ok && r.error_code === 429) {
+      b.retryAt = now() + (r.parameters?.retry_after ?? 5) * 1000 + 500;
+      log({ event: 'chat_429', chatId: row.chatId, method, retry_after: r.parameters?.retry_after });
+    }
+    return r;
+  }
+
+  /** Отрисовать доску, если она изменилась и бюджет чата позволяет. Иначе ждёт следующего sweep. */
+  async function flushBoard(row) {
+    const b = row.board;
+    const t = now();
+    if (t < (b.retryAt || 0)) return;
+    // сначала очередь (хроника), потом доска
+    while (row.outbox?.length && budgetLeft(row, t) > cfg.reserve) {
+      const r = await chatApi(row, ...row.outbox[0]);
+      if (!r.ok && r.error_code === 429) return;
+      row.outbox.shift();
+    }
+    if (!b.dirty) return;
+    if (!b.force && t - (b.editedAt || 0) < cfg.editGapMs) return;
+    if (budgetLeft(row, t) <= cfg.reserve) return; // оставляем запас на личные меню игроков
+    if (!b.msgId) { await sendBoard(row); return; }
+    const view = renderFor(b.mode, row);
+    if (view.hash === b.hash) { Object.assign(b, { dirty: false, force: false }); return; }
+    const r = await chatApi(row, ...view.edit(b.msgId));
+    if (r.ok || /not modified/i.test(r.description || '')) {
+      Object.assign(b, { dirty: false, force: false, editedAt: now(), hash: view.hash });
+    } else if (r.error_code !== 429) {
+      log({ event: 'board_edit_failed', chatId: row.chatId, code: r.error_code, description: r.description });
+      b.msgId = null; // сообщение удалили или правка невозможна: в следующий раз пришлём новую
+    }
+  }
+
+  /** Первая отправка доски рейда. Пробует режимы widget → rich → html, первый сработавший запоминает. */
+  async function sendBoard(row) {
+    const b = row.board;
+    const modes = b.mode ? [b.mode] : cfg.boardModes.filter((x) => !b.failed.includes(x));
     for (const mode of modes) {
-      const r = await api(...renderFor(mode, row).send);
+      const view = renderFor(mode, row);
+      const r = await chatApi(row, ...view.send);
       if (r.ok) {
         if (b.mode !== mode) log({ event: 'board_mode', chatId: row.chatId, mode });
-        Object.assign(b, { mode, msgId: r.result.message_id, dirty: false, editedAt: now(), retryAt: 0 });
-        if (oldId && oldId !== b.msgId) await api('deleteMessage', { chat_id: row.chatId, message_id: oldId });
+        Object.assign(b, { mode, msgId: r.result.message_id, dirty: false, force: false, editedAt: now(), hash: view.hash });
         return true;
       }
-      if (r.error_code === 429) { // лимит чата: попробуем позже тем же режимом
-        Object.assign(b, { dirty: true, retryAt: now() + (r.parameters?.retry_after ?? 5) * 1000, pendingNew: true });
-        log({ event: 'board_429', chatId: row.chatId, retry_after: r.parameters?.retry_after });
-        return false;
-      }
+      if (r.error_code === 429) return false;
       log({ event: 'board_mode_failed', chatId: row.chatId, mode, code: r.error_code, description: r.description });
       if (!b.failed.includes(mode)) b.failed.push(mode);
       if (b.mode === mode) b.mode = null;
@@ -357,31 +426,26 @@ export function createBot(deps) {
     return false;
   }
 
-  /** Правка текущей доски не чаще editGapMs. force — из sweep, когда пауза уже прошла. */
-  async function flushBoard(row, force) {
-    const b = row.board;
-    if (!b.dirty) return;
-    const t = now();
-    if (t < b.retryAt) return;
-    if (b.pendingNew || !b.msgId) { b.pendingNew = false; await postBoard(row); return; }
-    if (!force && t - b.editedAt < cfg.editGapMs) return; // разбудит sweep
-    const r = await api(...renderFor(b.mode, row).edit(b.msgId));
-    if (r.ok || /not modified/i.test(r.description || '')) {
-      Object.assign(b, { dirty: false, editedAt: t, retryAt: 0 });
-    } else if (r.error_code === 429) {
-      b.retryAt = t + (r.parameters?.retry_after ?? 5) * 1000;
-    } else {
-      log({ event: 'board_edit_failed', chatId: row.chatId, code: r.error_code, description: r.description });
-      await postBoard(row); // сообщение удалили или правка невозможна: шлём новую
-    }
+  /** /board: доска заново внизу чата, старая удаляется. */
+  async function resendBoard(row) {
+    const oldId = row.board.msgId;
+    Object.assign(row.board, { msgId: null, dirty: true, force: true });
+    if (oldId) await chatApi(row, 'deleteMessage', { chat_id: row.chatId, message_id: oldId });
+    await flushBoard(row);
   }
 
   // ------------------------------------------------------------ хранилище
 
   function wakeAt(row) {
+    const b = row.board;
     const ts = [];
     if (row.state.phase !== 'SUMMARY') ts.push(row.state.deadline);
-    if (row.board.dirty) ts.push(Math.max(row.board.retryAt || 0, (row.board.editedAt || 0) + cfg.editGapMs));
+    if (b.dirty || row.outbox?.length) {
+      const sent = (b.sent || []).filter((x) => now() - x < 60e3);
+      const budgetAt = sent.length >= cfg.chatBudget - cfg.reserve ? sent[0] + 60e3 : 0;
+      const gapAt = b.force || !b.dirty ? 0 : (b.editedAt || 0) + cfg.editGapMs;
+      ts.push(Math.max(b.retryAt || 0, budgetAt, gapAt));
+    }
     return ts.length ? Math.min(...ts) : null;
   }
 
@@ -394,7 +458,7 @@ export function createBot(deps) {
     return api('sendMessage', { chat_id: chatId, text });
   }
 
-  return { handleUpdate, sweep, _commit: commit };
+  return { handleUpdate, sweep };
 }
 
 export const COMMANDS = [

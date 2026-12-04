@@ -57,7 +57,7 @@ const log = (rec) => {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const API = `https://api.telegram.org/bot${TOKEN}`;
 
-async function api(method, params = {}, attempt = 0) {
+async function api(method, params = {}) {
   let res;
   try {
     const r = await fetch(`${API}/${method}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(params) });
@@ -65,12 +65,8 @@ async function api(method, params = {}, attempt = 0) {
   } catch (e) {
     res = { ok: false, error_code: -1, description: scrub(e) };
   }
-  // Короткий 429 переждём на месте, длинный вернём ядру: оно отложит правку доски
-  if (!res.ok && res.error_code === 429 && attempt === 0 && (res.parameters?.retry_after ?? 99) <= 3) {
-    await sleep(res.parameters.retry_after * 1000 + 200);
-    return api(method, params, 1);
-  }
-  if (!res.ok && method !== 'getUpdates') log({ event: 'api_error', method, code: res.error_code, description: res.description, retry_after: res.parameters?.retry_after });
+  // 429 здесь не пережидаем: очередь встанет и ответы на клики опоздают. Ядро само выдержит retry_after.
+  if (!res.ok && method !== 'getUpdates' && !/not modified/i.test(res.description || '')) log({ event: 'api_error', method, code: res.error_code, description: res.description, retry_after: res.parameters?.retry_after });
   return res;
 }
 
@@ -87,13 +83,14 @@ const store = createSqliteStore(join(DATA, 'raids.sqlite'));
 const bot = createBot({
   api, store, log, botUsername: me.result.username,
   gm: AKEY ? { apiKey: AKEY } : null,
-  config: process.env.BOARD_MODES ? { boardModes: process.env.BOARD_MODES.split(',').map((s) => s.trim()) } : {},
+  config: { deferBoard: true, ...(process.env.BOARD_MODES ? { boardModes: process.env.BOARD_MODES.split(',').map((s) => s.trim()) } : {}) },
 });
 
 log({ event: 'started', bot: me.result.username, gm: AKEY ? 'claude' : 'fallback', env: ENV_FILE });
 console.log(`\n✅ @${me.result.username} запущен. Напиши /raid в группе с ботом. Остановить: Ctrl+C\n`);
 
-setInterval(() => serial(() => bot.sweep()), 3000);
+// Доски и дедлайны рисует только sweep, клики лишь меняют состояние и сразу отвечают
+setInterval(() => serial(() => bot.sweep()), 1000);
 
 let offset = 0;
 let stopping = false;

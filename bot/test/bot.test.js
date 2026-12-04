@@ -73,7 +73,7 @@ test('полный рейд вдвоём: виджет отклонён, дос�
   assert.ok(['VICTORY', 'DEFEAT'].includes(r.state.outcome));
   const chronicle = h.calls.find((c) => c.method === 'sendMessage' && String(c.params.text).startsWith('📜'));
   assert.ok(chronicle, 'хроника отправлена');
-  assert.ok(h.calls.filter((c) => c.method === 'deleteMessage').length >= 6, 'старые доски удаляются при смене фазы');
+  assert.equal(h.calls.filter((c) => c.method === 'sendRichMessage').length, 1, 'доска одна на весь рейд, фазы правят её на месте');
 });
 
 test('кнопки отвечают нажавшему, ошибки движка уходят в answerCallbackQuery', async () => {
@@ -186,4 +186,58 @@ test('rich-доска: итог прошлой фазы сверху, систе
   assert.ok(iLast >= 0 && iLast < iScene && iScene < iFoot && iFoot < iBtn, 'порядок: итог → сцена → системная строка → кнопки');
   assert.match(html.slice(iFoot), /Комната 2 из 3 · ⏳/);
   assert.ok(!html.slice(0, iFoot).includes('⏳'), 'дедлайн только в системной строке');
+});
+
+test('поток кликов втроём на Mac (deferBoard): ответ на клик первым, лимит чата не превышен, доска догоняет', async () => {
+  let t = Date.UTC(2026, 11, 4, 16, 50);
+  let msgId = 500;
+  const calls = [];
+  const chatCalls = []; // время вызовов, которые Telegram считает в лимит чата
+  let got429 = 0;
+  const api = async (method, params) => {
+    calls.push({ method, params, t });
+    if (method === 'sendWidget') return { ok: false, error_code: 400, description: 'INPUT_MEDIA_WIDGET_NOT_ALLOWED' };
+    if (!method.startsWith('answer')) {
+      const recent = chatCalls.filter((x) => t - x < 60e3);
+      if (recent.length >= 20) { got429++; return { ok: false, error_code: 429, description: 'Too Many Requests', parameters: { retry_after: 8 } }; }
+      chatCalls.push(t);
+    }
+    if (/^send/.test(method)) return { ok: true, result: { message_id: ++msgId } };
+    return { ok: true, result: true };
+  };
+  const store = createMemoryStore();
+  const bot = createBot({ api, store, now: () => t, config: { deferBoard: true } });
+  const trio = [{ id: 1, first_name: 'Аня' }, { id: 2, first_name: 'Борис' }, { id: 3, first_name: 'Вера' }];
+  let upd = 0;
+  const tick = async (ms = 1000) => { t += ms; await bot.sweep(); };
+  const press = async (from, cmd) => {
+    const row = await store.get(CHAT);
+    const before = calls.length;
+    await bot.handleUpdate({ update_id: ++upd, callback_query: { id: `q${upd}`, from, data: `t1|${row.state.short}|${row.state.phaseSeq}|${cmd}`, message: { message_id: 1, chat: { id: CHAT } } } });
+    const mine = calls.slice(before);
+    const firstChat = mine.findIndex((c) => !c.method.startsWith('answer') && !c.params.ephemeral_message_parameters);
+    const ans = mine.findIndex((c) => c.method === 'answerCallbackQuery');
+    assert.ok(ans >= 0 && (firstChat === -1 || ans < firstChat), `ответ на клик ${cmd} ушёл не первым: ${mine.map((c) => c.method).join(',')}`);
+  };
+  await bot.handleUpdate({ update_id: ++upd, message: { message_id: 1, from: trio[0], chat: { id: CHAT, type: 'supergroup' }, text: '/raid' } });
+  for (const [i, u] of trio.entries()) { await press(u, `J${'GBS'[i]}`); await press(u, 'M'); await press(u, 'PA'); await press(u, 'PD'); }
+  await press(trio[0], 'S');
+  let guard = 0;
+  while ((await store.get(CHAT)).state.phase !== 'SUMMARY' && guard++ < 200) {
+    const s = (await store.get(CHAT)).state;
+    for (const u of trio) {
+      await press(u, 'M');
+      if (s.phase === 'ROOM') await press(u, 'VA'); else await press(u, 'PF');
+      await tick(300);
+    }
+    await tick(2000);
+  }
+  for (let i = 0; i < 90; i++) await tick(1000); // дать доске и хронике дойти
+  const r = await store.get(CHAT);
+  assert.equal(r.state.phase, 'SUMMARY');
+  assert.equal(got429, 0, 'бот сам держится в лимите, Telegram не отвечает 429');
+  assert.equal(r.board.dirty, false, 'последняя доска отрисована');
+  assert.ok(calls.some((c) => c.method === 'sendMessage' && String(c.params.text).startsWith('📜')), 'хроника отправлена');
+  const sends = calls.filter((c) => c.method === 'sendRichMessage').length;
+  assert.equal(sends, 1, 'доска правится на месте');
 });
