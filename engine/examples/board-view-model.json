@@ -1,0 +1,151 @@
+{
+  "matchId": "raid_example",
+  "short": "vu01",
+  "version": 12,
+  "phaseSeq": 6,
+  "phase": "BOSS",
+  "step": 2,
+  "outcome": null,
+  "header": {
+    "title": "Архитектор Сбоев",
+    "badge": "Босс · раунд 2/3"
+  },
+  "deadline": {
+    "at": 1796386320000,
+    "soft": true
+  },
+  "progress": {
+    "acted": 0,
+    "total": 3,
+    "waitingFor": [
+      "Тошик",
+      "Маша",
+      "Гриша"
+    ]
+  },
+  "scene": {
+    "title": "Архитектор Сбоев",
+    "text": "Архитектор заносит кулак размером с серверную стойку.",
+    "artTag": "boss",
+    "source": "fallback",
+    "modifier": {
+      "id": "MOD_NONE",
+      "label": "Тихо",
+      "desc": "Без особых условий"
+    }
+  },
+  "boss": {
+    "name": "Архитектор Сбоев",
+    "hp": 539,
+    "maxHp": 690,
+    "pct": 78,
+    "enraged": false,
+    "intent": {
+      "id": "SMASH",
+      "label": "Сокрушение",
+      "hint": "Бьёт на 40% сильнее",
+      "counter": "DEFEND",
+      "counterLabel": "Оборона"
+    }
+  },
+  "party": [
+    {
+      "id": "101",
+      "name": "Тошик",
+      "arch": "GUARD",
+      "archLabel": "Страж",
+      "emoji": "🛡",
+      "preset": "DEFEND",
+      "presetLabel": "Оборона",
+      "presetEmoji": "🛡",
+      "hp": 93,
+      "maxHp": 150,
+      "pct": 62,
+      "downed": false,
+      "acted": false,
+      "isLeader": true
+    },
+    {
+      "id": "102",
+      "name": "Маша",
+      "arch": "SPARK",
+      "archLabel": "Искра",
+      "emoji": "✨",
+      "preset": "DEFEND",
+      "presetLabel": "Оборона",
+      "presetEmoji": "🛡",
+      "hp": 77,
+      "maxHp": 90,
+      "pct": 86,
+      "downed": false,
+      "acted": false,
+      "isLeader": false
+    },
+    {
+      "id": "103",
+      "name": "Гриша",
+      "arch": "BLADE",
+      "archLabel": "Клинок",
+      "emoji": "🗡",
+      "preset": "DEFEND",
+      "presetLabel": "Оборона",
+      "presetEmoji": "🛡",
+      "hp": 11,
+      "maxHp": 100,
+      "pct": 11,
+      "downed": false,
+      "acted": false,
+      "isLeader": false
+    }
+  ],
+  "vote": null,
+  "buffs": {
+    "bossDmgPct": 25,
+    "bossHpPct": 0
+  },
+  "last": {
+    "title": "Итог раунда 1: босс держится",
+    "outcome": "LOSS",
+    "phase": "BOSS",
+    "step": 1,
+    "lines": [
+      "Босс: 690 → 539 HP",
+      "🛡 Тошик: 27 урона",
+      "✨ Маша: 20 урона, 48 лечения",
+      "🗡 Гриша: 104 урона"
+    ],
+    "roast": "Гриша сегодня главный аргумент отряда: 104 урона."
+  },
+  "roast": "Гриша сегодня главный аргумент отряда: 104 урона.",
+  "summary": null,
+  "slots": {
+    "used": 3,
+    "max": 4
+  },
+  "buttons": [
+    [
+      {
+        "text": "⚔️ Натиск",
+        "data": "t1|vu01|6|PA"
+      },
+      {
+        "text": "🛡 Оборона",
+        "data": "t1|vu01|6|PD"
+      },
+      {
+        "text": "🎯 Фокус",
+        "data": "t1|vu01|6|PF"
+      }
+    ],
+    [
+      {
+        "text": "✅ Оставить пресет",
+        "data": "t1|vu01|6|R"
+      },
+      {
+        "text": "👥 Отряд",
+        "data": "t1|vu01|6|T"
+      }
+    ]
+  ]
+}

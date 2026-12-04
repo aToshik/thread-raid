@@ -1,0 +1,21 @@
+name: engine
+on:
+  push:
+    paths: ['engine/**', '.github/workflows/engine.yml']
+  pull_request:
+    paths: ['engine/**', '.github/workflows/engine.yml']
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: engine
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm run build
+      - name: dist is up to date
+        run: git diff --exit-code -- dist
+      - run: npm test

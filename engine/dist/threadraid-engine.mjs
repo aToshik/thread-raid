@@ -1,0 +1,1121 @@
+// ThreadRaid engine v0.1.0. Собрано tools/build.js из engine/src, не редактировать руками.
+'use strict';
+
+// ---- src/rng.js
+// Детерминированный ГСЧ (mulberry32). Состояние — одно uint32, хранится в MatchState.rng,
+// поэтому любой матч можно воспроизвести по seed и списку действий.
+
+/** Строку или число превращает в uint32-seed (FNV-1a). */
+function seedFrom(input) {
+  const s = String(input);
+  let h = 0x811c9dc5;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h >>> 0;
+}
+
+/** Создаёт ГСЧ поверх объекта-держателя { rng: uint32 }; меняет holder.rng. */
+function makeRng(holder) {
+  const next = () => {
+    holder.rng = (holder.rng + 0x6d2b79f5) >>> 0;
+    let t = holder.rng;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  return {
+    next,
+    /** true с вероятностью p */
+    chance: (p) => next() < p,
+    /** целое в [0, n) */
+    int: (n) => Math.floor(next() * n),
+    /** элемент массива */
+    pick: (arr) => arr[Math.floor(next() * arr.length)],
+    /** множитель разброса урона 0.9..1.1 */
+    spread: () => 0.9 + next() * 0.2,
+  };
+}
+
+// ---- src/content.js
+// Игровой контент и баланс. Все числа здесь, чтобы крутить их после плейтеста,
+// не трогая логику. AI GM меняет только тексты и modifier из белого списка.
+
+const ENGINE_VERSION = '0.1.0';
+const SCHEMA_VERSION = 1;
+
+/** Тайминги фаз (мс). Дедлайн мягкий: фаза закрывается раньше, когда походили все. */
+const MODES = {
+  FAST: { lobbyMs: 5 * 60e3, roomMs: 3 * 60e3, bossMs: 3 * 60e3 },
+  DAILY: { lobbyMs: 2 * 3600e3, roomMs: 2 * 3600e3, bossMs: 2 * 3600e3 },
+};
+
+const LIMITS = {
+  minPlayers: 1,
+  maxPlayers: 4,
+  rooms: 3,
+  bossRounds: 3,
+  ticksPerFight: 5,
+  nameMaxChars: 16,
+};
+
+/** Архетипы (FR-01). Пассивки реализованы в combat.js. */
+const ARCHETYPES = {
+  GUARD: { code: 'G', label: 'Страж', emoji: '🛡', hp: 150, atk: 16, def: 10, passive: 'Агр: враги бьют Стража в 60% случаев' },
+  BLADE: { code: 'B', label: 'Клинок', emoji: '🗡', hp: 100, atk: 27, def: 5, passive: 'Крит 20% ×1.8' },
+  SPARK: { code: 'S', label: 'Искра', emoji: '✨', hp: 90, atk: 15, def: 4, passive: 'Каждый тик лечит самого раненого союзника' },
+};
+
+/** Тактические пресеты (FR-02). atk/def — множители. */
+const PRESETS = {
+  AGGRO: { code: 'A', label: 'Натиск', emoji: '⚔️', atk: 1.25, def: 0.85, hint: '+25% урона, −15% защиты' },
+  DEFEND: { code: 'D', label: 'Оборона', emoji: '🛡', atk: 0.85, def: 1.3, hint: '+30% защиты, самолечение при HP < 40%' },
+  FOCUS: { code: 'F', label: 'Фокус', emoji: '🎯', atk: 1.35, def: 1.0, hint: '+35% урона по самой слабой цели' },
+};
+const DEFAULT_PRESET = { GUARD: 'DEFEND', BLADE: 'AGGRO', SPARK: 'FOCUS' };
+
+/**
+ * Формат эффектов общий с /gm: dmg_mult/def_mult по архетипу или ALL, heal_mult,
+ * hp_pct_on_start (−0.08 = минус 8% max HP в начале боя), boss_dmg_mult (урон врагов по героям),
+ * boss_taken_mult (урон героев по врагам). Отсутствующее поле = 1 (или 0 для hp_pct_on_start).
+ */
+
+/** Белый список модификаторов AI GM (AI_GM_SPEC §2). */
+const MODIFIERS = {
+  MOD_NONE: { label: 'Тихо', desc: 'Без особых условий', effects: {} },
+  MOD_ACID_MIST: { label: 'Кислотный туман', desc: 'Все теряют 8% HP в начале боя, лечение +20%', effects: { hp_pct_on_start: -0.08, heal_mult: 1.2 } },
+  MOD_OVERCHARGE: { label: 'Перегрузка', desc: 'Клинок и Искра: урон +20%, защита −15%', effects: { dmg_mult: { BLADE: 1.2, SPARK: 1.2 }, def_mult: { BLADE: 0.85, SPARK: 0.85 } } },
+  MOD_IRON_WALL: { label: 'Железная стена', desc: 'Защита Стража +30%', effects: { def_mult: { GUARD: 1.3 } } },
+  MOD_BOSS_RAGE: { label: 'Ярость', desc: 'Враги бьют на 25% сильнее, но получают на 15% больше', effects: { boss_dmg_mult: 1.25, boss_taken_mult: 1.15 } },
+};
+
+/**
+ * Варианты прохождения комнаты (FR-03). Механику задаёт движок, GM выбирает два id и пишет подписи.
+ * Дополнительно к общим эффектам: enemy_hp_mult, first_strike (враги бьют первыми на 1-м тике),
+ * reward_boss_dmg (бонус к урону по боссу при победе в комнате).
+ */
+const CHOICES = {
+  RUSH: { label: 'Прорваться напролом', hint: '+20% урона, враги бьют первыми', effects: { dmg_mult: { ALL: 1.2 }, first_strike: true, reward_boss_dmg: 0.05 } },
+  SNEAK: { label: 'Зайти с тыла', hint: 'Враги −25% HP, без трофея', effects: { enemy_hp_mult: 0.75, reward_boss_dmg: 0 } },
+  LOOT: { label: 'Вскрыть сундук', hint: 'Трофей +15% по боссу, но по вам +15%', effects: { boss_dmg_mult: 1.15, reward_boss_dmg: 0.15 } },
+  SAFE: { label: 'Держать строй', hint: 'По вам −20% урона', effects: { boss_dmg_mult: 0.8, reward_boss_dmg: 0.05 } },
+};
+
+/** Базовые статы врагов на одного игрока; комната k усиливает их на roomScale^(k-1). */
+const ENEMIES = {
+  RAT: { name: 'Кабельная крыса', hp: 60, atk: 15, def: 3 },
+  DRONE: { name: 'Дрон-сборщик', hp: 55, atk: 17, def: 5 },
+  GOLEM: { name: 'Ржавый голем', hp: 80, atk: 13, def: 8 },
+  WISP: { name: 'Глитч-огонёк', hp: 48, atk: 19, def: 2 },
+};
+const ROOM_SCALE = 1.15;
+
+/** Последствия комнаты. */
+const ROOM_RULES = {
+  lossBossHpPct: 0.1, // проиграли комнату: босс +10% HP
+  reviveHpPct: 0.3, // упавшие встают с 30% HP
+  restHealPct: 0.15, // после комнаты все лечатся на 15%
+  preBossHealPct: 0.25, // перед боссом ещё +25%
+};
+
+/** Фоллбэк-пул сцен (ROADMAP этап 4). GM может переписать тексты через GM_SCENE. */
+const SCENES = [
+  { id: 'R01', artTag: 'sewer', enemy: 'RAT', modifier: 'MOD_ACID_MIST', choices: ['RUSH', 'SAFE'], title: 'Кислотные шлюзы', text: 'Воздух разъедает броню, а из труб лезут крысы, сгрызшие оптоволокно.' },
+  { id: 'R02', artTag: 'server', enemy: 'DRONE', modifier: 'MOD_OVERCHARGE', choices: ['LOOT', 'SNEAK'], title: 'Серверная', text: 'Стойки гудят от перегрева. В углу мигает сундук с патчем.' },
+  { id: 'R03', artTag: 'foundry', enemy: 'GOLEM', modifier: 'MOD_IRON_WALL', choices: ['RUSH', 'SNEAK'], title: 'Литейный цех', text: 'Голем дремлет над ковшом. Пол горячий, но обходной мостик скрипит.' },
+  { id: 'R04', artTag: 'void', enemy: 'WISP', modifier: 'MOD_BOSS_RAGE', choices: ['SAFE', 'LOOT'], title: 'Зал ошибок', text: 'Огоньки складываются в стектрейс и злятся на всех, кто его читает.' },
+  { id: 'R05', artTag: 'archive', enemy: 'DRONE', modifier: 'MOD_NONE', choices: ['LOOT', 'SAFE'], title: 'Архив логов', text: 'Тут хранят все ваши ошибки. Дроны охраняют их как сокровище.' },
+  { id: 'R06', artTag: 'bridge', enemy: 'RAT', modifier: 'MOD_OVERCHARGE', choices: ['RUSH', 'LOOT'], title: 'Мост из кабелей', text: 'Мост искрит. Крысы считают его своим и требуют пошлину.' },
+  { id: 'R07', artTag: 'foundry', enemy: 'GOLEM', modifier: 'MOD_ACID_MIST', choices: ['SAFE', 'SNEAK'], title: 'Ржавая галерея', text: 'Кислотная капель точит голема и вас заодно.' },
+];
+
+/** Намерения босса: телеграфируются заранее, правильный пресет — контр (+20% урона, −20% входящего). */
+const BOSS_INTENTS = {
+  SMASH: { label: 'Сокрушение', hint: 'Бьёт на 40% сильнее', counter: 'DEFEND', text: 'Архитектор заносит кулак размером с серверную стойку.' },
+  BULWARK: { label: 'Панцирь', hint: 'Защита +8', counter: 'FOCUS', text: 'Броня босса смыкается в монолит, ищите щель.' },
+  CHANNEL: { label: 'Перезагрузка', hint: 'Лечится на 8%, если не сбить 15% HP', counter: 'AGGRO', text: 'По корпусу бегут логи загрузки. Сбейте её, пока не поздно.' },
+};
+const COUNTER_BONUS = { out: 1.2, in: 0.8 };
+
+const BOSS = {
+  name: 'Архитектор Сбоев',
+  /** HP босса по размеру отряда (индекс = число игроков), подобрано tools/balance.js */
+  hpByParty: [0, 230, 500, 690, 980],
+  atkBase: 22,
+  atkPerPlayer: 3,
+  def: 4,
+  attacksPerTick: (n) => (n >= 3 ? 2 : 1),
+  enrageAt: 0.3,
+  enrageAtk: 1.25,
+  reviveHpPct: 0.25, // упавшие в раунде встают к следующему с 25%
+};
+
+/** Фоллбэк-комментарии GM. {name} подставляет код, модель ников не видит. */
+const ROASTS = {
+  aggroLowHp: '{name} выбрал Натиск на {hp}% HP. Смело. Больно.',
+  topDamage: '{name} сегодня главный аргумент отряда: {dmg} урона.',
+  topHeal: '{name} вылечил {heal} HP. Остальные, скажите спасибо.',
+  wipe: 'Отряд лёг целиком. Хроника запомнит это как «тактическое отступление».',
+  noVotes: 'Никто не проголосовал, так что решила судьба. Судьба тоже не в восторге.',
+  bossCounter: 'Босс готовил {intent}, а вы ответили правильно. Подозрительно умно.',
+  generic: 'Выжили. Это уже больше, чем обещал брифинг.',
+};
+
+// ---- src/combat.js
+// Детерминированная симуляция автобоя. Чистая функция: на входе копии бойцов и ГСЧ,
+// на выходе новые HP, структурированный лог и статистика по каждому герою.
+
+/** Сводит список объектов effects (модификатор + вариант) в один набор множителей. */
+function combineEffects(list) {
+  const out = { dmg: {}, def: {}, heal: 1, hpOnStart: 0, enemyDmg: 1, enemyTaken: 1, enemyHp: 1, firstStrike: false };
+  for (const e of list) {
+    if (!e) continue;
+    for (const [k, v] of Object.entries(e.dmg_mult || {})) out.dmg[k] = (out.dmg[k] ?? 1) * v;
+    for (const [k, v] of Object.entries(e.def_mult || {})) out.def[k] = (out.def[k] ?? 1) * v;
+    if (e.heal_mult) out.heal *= e.heal_mult;
+    if (e.hp_pct_on_start) out.hpOnStart += e.hp_pct_on_start;
+    if (e.boss_dmg_mult) out.enemyDmg *= e.boss_dmg_mult;
+    if (e.boss_taken_mult) out.enemyTaken *= e.boss_taken_mult;
+    if (e.enemy_hp_mult) out.enemyHp *= e.enemy_hp_mult;
+    if (e.first_strike) out.firstStrike = true;
+  }
+  return out;
+}
+const archMult = (table, arch) => (table.ALL ?? 1) * (table[arch] ?? 1);
+
+/**
+ * @param {object} p
+ * @param {Array<{id,arch,preset,hp,maxHp}>} p.heroes
+ * @param {Array<{key,name,hp,maxHp,atk,def,isBoss?}>} p.enemies
+ * @param {object[]} p.effects  список effects
+ * @param {object} p.rng        из makeRng
+ * @param {number} p.ticks
+ * @param {string} [p.intent]   намерение босса (SMASH|BULWARK|CHANNEL)
+ * @param {number} [p.partySize]
+ */
+function simulateFight({ heroes, enemies, effects, rng, ticks, intent = null, partySize = heroes.length }) {
+  const fx = combineEffects(effects);
+  const H = heroes.map((h) => ({ ...h, selfHealUsed: false }));
+  const E = enemies.map((e) => ({ ...e }));
+  const log = [];
+  const stats = Object.fromEntries(H.map((h) => [h.id, { dmg: 0, healed: 0, taken: 0, downed: false, countered: false }]));
+  const counterPreset = intent ? BOSS_INTENTS[intent].counter : null;
+  for (const h of H) if (counterPreset && h.preset === counterPreset && h.hp > 0) stats[h.id].countered = true;
+
+  const alive = (arr) => arr.filter((x) => x.hp > 0);
+  const boss = E.find((e) => e.isBoss) || null;
+  const bossHpStart = boss ? boss.hp : 0;
+
+  // Начало боя: потеря HP от модификатора (не убивает, минимум 1 HP)
+  if (fx.hpOnStart < 0) {
+    for (const h of alive(H)) {
+      const loss = Math.round(h.maxHp * -fx.hpOnStart);
+      h.hp = Math.max(1, h.hp - loss);
+      stats[h.id].taken += loss;
+    }
+    log.push({ t: 0, kind: 'env', amount: Math.round(-fx.hpOnStart * 100) });
+  }
+
+  const heroAct = (h, t) => {
+    const a = ARCHETYPES[h.arch];
+    const p = PRESETS[h.preset];
+    const countered = counterPreset === h.preset;
+    // Оборона: однократное самолечение при HP < 40%
+    if (h.preset === 'DEFEND' && !h.selfHealUsed && h.hp < h.maxHp * 0.4) {
+      const amt = Math.min(h.maxHp - h.hp, Math.round(h.maxHp * 0.2 * fx.heal));
+      h.hp += amt; h.selfHealUsed = true; stats[h.id].healed += amt;
+      log.push({ t, kind: 'heal', src: h.id, dst: h.id, amount: amt });
+    }
+    // Искра: лечит самого раненого союзника
+    if (h.arch === 'SPARK') {
+      const wounded = alive(H).filter((x) => x.hp < x.maxHp).sort((x, y) => x.hp / x.maxHp - y.hp / y.maxHp)[0];
+      if (wounded) {
+        const amt = Math.min(wounded.maxHp - wounded.hp, Math.round(a.atk * 0.6 * fx.heal * (h.preset === 'DEFEND' ? 1.3 : 1)));
+        wounded.hp += amt; stats[h.id].healed += amt;
+        log.push({ t, kind: 'heal', src: h.id, dst: wounded.id, amount: amt });
+      }
+    }
+    const targets = alive(E);
+    if (!targets.length) return;
+    const target = h.preset === 'FOCUS' ? [...targets].sort((x, y) => x.hp - y.hp)[0] : targets[0];
+    let base = a.atk * p.atk * archMult(fx.dmg, h.arch) * (countered ? COUNTER_BONUS.out : 1) * rng.spread();
+    let crit = false;
+    if (h.arch === 'BLADE' && rng.chance(0.2)) { base *= 1.8; crit = true; }
+    const def = target.def + (target.isBoss && intent === 'BULWARK' ? 8 : 0);
+    const dmg = Math.min(target.hp, Math.max(1, Math.round(base * fx.enemyTaken) - def));
+    target.hp -= dmg; stats[h.id].dmg += dmg;
+    log.push({ t, kind: crit ? 'crit' : 'hit', src: h.id, dst: target.key, amount: dmg });
+    if (target.hp <= 0) log.push({ t, kind: 'enemy_down', dst: target.key });
+  };
+
+  const enemyAct = (e, t) => {
+    const n = e.isBoss ? BOSS.attacksPerTick(partySize) : 1;
+    for (let i = 0; i < n; i++) {
+      const targets = alive(H);
+      if (!targets.length) return;
+      const guard = targets.find((x) => x.arch === 'GUARD');
+      const target = guard && rng.chance(0.6) ? guard : rng.pick(targets);
+      const p = PRESETS[target.preset];
+      const countered = counterPreset === target.preset;
+      let base = e.atk * fx.enemyDmg * rng.spread();
+      if (e.isBoss && intent === 'SMASH') base *= 1.4;
+      if (e.isBoss && e.enraged) base *= BOSS.enrageAtk;
+      if (countered) base *= COUNTER_BONUS.in;
+      const def = ARCHETYPES[target.arch].def * p.def * archMult(fx.def, target.arch);
+      const dmg = Math.min(target.hp, Math.max(1, Math.round(base) - Math.round(def)));
+      target.hp -= dmg; stats[target.id].taken += dmg;
+      log.push({ t, kind: 'hit', src: e.key, dst: target.id, amount: dmg });
+      if (target.hp <= 0) { stats[target.id].downed = true; log.push({ t, kind: 'down', dst: target.id }); }
+    }
+  };
+
+  for (let t = 1; t <= ticks; t++) {
+    const order = t === 1 && fx.firstStrike ? ['E', 'H'] : ['H', 'E'];
+    for (const side of order) {
+      if (side === 'H') for (const h of H) { if (h.hp > 0) heroAct(h, t); }
+      else for (const e of E) { if (e.hp > 0) enemyAct(e, t); }
+      if (boss && !boss.enraged && boss.hp > 0 && boss.hp <= boss.maxHp * BOSS.enrageAt) {
+        boss.enraged = true; log.push({ t, kind: 'enrage', dst: boss.key });
+      }
+    }
+    if (!alive(E).length || !alive(H).length) break;
+  }
+
+  // Перезагрузка: босс лечится, если отряд не сбил 15% его HP за раунд
+  if (boss && boss.hp > 0 && intent === 'CHANNEL' && bossHpStart - boss.hp < boss.maxHp * 0.15) {
+    const amt = Math.min(boss.maxHp - boss.hp, Math.round(boss.maxHp * 0.08));
+    boss.hp += amt; log.push({ t: ticks, kind: 'boss_heal', dst: boss.key, amount: amt });
+  }
+
+  for (const h of H) delete h.selfHealUsed;
+  return { heroes: H, enemies: E, log, stats, won: alive(E).length === 0, wiped: alive(H).length === 0 };
+}
+
+// ---- src/protocol.js
+// Единый протокол кнопок: одна строка ≤64 байт и для callback_data (rich/обычное сообщение),
+// и для TelegramWidget.request(data) (HTML-виджет). Пользователя берём из `from`, его ставит Telegram.
+//   t1|<short>|<phaseSeq>|<cmd><arg>     пример: t1|0k3a|7|VA
+
+const PROTOCOL = 't1';
+const MAX_BYTES = 64;
+
+const ARCH_BY_CODE = Object.fromEntries(Object.entries(ARCHETYPES).map(([k, v]) => [v.code, k]));
+const PRESET_BY_CODE = Object.fromEntries(Object.entries(PRESETS).map(([k, v]) => [v.code, k]));
+
+/** Команды: action — тип для reduce, ui — действие интерфейса, которое бот обрабатывает сам. */
+const COMMANDS = {
+  J: { action: 'JOIN', arg: (c) => ({ arch: ARCH_BY_CODE[c] }) },
+  L: { action: 'LEAVE' },
+  S: { action: 'START' },
+  X: { action: 'CANCEL' },
+  P: { action: 'PRESET', arg: (c) => ({ preset: PRESET_BY_CODE[c] }) },
+  V: { action: 'VOTE', arg: (c) => ({ choice: c === 'A' || c === 'B' ? c : undefined }) },
+  R: { action: 'READY' },
+  M: { ui: 'MENU' }, // открыть личное эфемерное меню (класс, пресет)
+  T: { ui: 'TOP' }, // эфемерно «Отряд и топ»
+};
+
+/** Длина строки в байтах UTF-8 без TextEncoder (его может не быть в рантайме). */
+function utf8Bytes(str) {
+  let n = 0;
+  for (let i = 0; i < str.length; i++) {
+    const c = str.charCodeAt(i);
+    if (c < 0x80) n += 1;
+    else if (c < 0x800) n += 2;
+    else if (c >= 0xd800 && c <= 0xdbff) { n += 4; i++; } // суррогатная пара
+    else n += 3;
+  }
+  return n;
+}
+const byteLen = utf8Bytes;
+
+/** Собирает строку кнопки. cmd — буква из COMMANDS, arg — код (G/B/S, A/D/F, A/B) или ''. */
+function encodeButton(state, cmd, arg = '') {
+  if (!COMMANDS[cmd]) throw new Error(`unknown cmd ${cmd}`);
+  const data = `${PROTOCOL}|${state.short}|${state.phaseSeq}|${cmd}${arg}`;
+  if (byteLen(data) > MAX_BYTES) throw new Error('button data exceeds 64 bytes');
+  return data;
+}
+
+/** Разбирает строку. Возвращает null для чужих/битых данных. */
+function decodeButton(data) {
+  if (typeof data !== 'string' || byteLen(data) > MAX_BYTES) return null;
+  const parts = data.split('|');
+  if (parts.length !== 4 || parts[0] !== PROTOCOL) return null;
+  const [, short, seq, body] = parts;
+  const phaseSeq = Number(seq);
+  if (!/^[0-9a-z]{4}$/.test(short) || !Number.isInteger(phaseSeq) || !body) return null;
+  const cmd = body[0];
+  if (!COMMANDS[cmd]) return null;
+  return { short, phaseSeq, cmd, arg: body.slice(1) };
+}
+
+/**
+ * Превращает нажатие в действие движка.
+ * @param {string} data  callback_data или data из виджета
+ * @param {{id:number|string, first_name?:string, username?:string}} from  поле from из апдейта
+ * @param {object} state текущий MatchState (для проверки short)
+ * @returns {{action?:object, ui?:string, error?:string}}
+ */
+function buttonToAction(data, from, state) {
+  const d = decodeButton(data);
+  if (!d) return { error: 'BAD_ACTION' };
+  if (state && d.short !== state.short) return { error: 'STALE' };
+  const c = COMMANDS[d.cmd];
+  if (c.ui) return { ui: c.ui, phaseSeq: d.phaseSeq };
+  const extra = c.arg ? c.arg(d.arg) : {};
+  if (Object.values(extra).some((v) => v === undefined)) return { error: 'BAD_ARG' };
+  const name = from?.first_name || from?.username || null;
+  return { action: { type: c.action, userId: String(from?.id), name, phaseSeq: d.phaseSeq, ...extra } };
+}
+
+// ---- src/engine.js
+// State machine рейда. Публичные функции чистые: принимают state и время, возвращают новый state.
+//   createMatch(opts)                 -> state
+//   reduce(state, action, now)        -> { state, events, error }
+//   checkDeadlines(state, now)        -> { state, events, changed }
+// Время `now` всегда передаёт вызывающий (мс), движок не читает часы сам.
+
+const PHASES = ['LOBBY', 'ROOM', 'BOSS', 'SUMMARY'];
+const OUTCOMES = ['VICTORY', 'DEFEAT', 'CANCELLED'];
+
+const ERRORS = {
+  BAD_ACTION: 'Неизвестное действие',
+  BAD_ARG: 'Некорректный выбор',
+  STALE: 'Кнопка устарела, доска уже обновилась',
+  FINISHED: 'Рейд уже закончился',
+  WRONG_PHASE: 'Сейчас это сделать нельзя',
+  NOT_IN_MATCH: 'Сначала вступи в отряд',
+  FULL: 'Отряд уже собран',
+  NOT_LEADER: 'Это может только лидер рейда',
+  NOT_ENOUGH: 'Нужен хотя бы один игрок',
+  BAD_GM: 'Ответ GM не прошёл проверку',
+};
+
+const clone = (x) => JSON.parse(JSON.stringify(x));
+const isTerminal = (s) => s.phase === 'SUMMARY';
+const cleanName = (name, id) => {
+  const n = String(name ?? '').replace(/[\u0000-\u001f]/g, '').trim();
+  return (n || `Игрок ${String(id).slice(-4)}`).slice(0, LIMITS.nameMaxChars);
+};
+const phaseMs = (s, phase) => {
+  const m = MODES[s.mode];
+  return phase === 'LOBBY' ? m.lobbyMs : phase === 'ROOM' ? m.roomMs : m.bossMs;
+};
+const findPlayer = (s, id) => s.players.find((p) => p.id === String(id));
+
+/** Короткий id матча для callback_data (4 символа base36). */
+function shortId(seed) {
+  return (seed % 1679616).toString(36).padStart(4, '0');
+}
+
+/**
+ * Новый рейд в лобби.
+ * @param {{matchId:string, chatId?:string|number, leaderId:string|number, mode?:'FAST'|'DAILY', seed?:string|number, now:number}} o
+ */
+function createMatch({ matchId, chatId = null, leaderId, mode = 'FAST', seed, now }) {
+  if (!MODES[mode]) throw new Error(`unknown mode ${mode}`);
+  if (typeof now !== 'number') throw new Error('now (ms) is required');
+  const seedNum = seedFrom(seed ?? matchId);
+  return {
+    schema: SCHEMA_VERSION,
+    engine: ENGINE_VERSION,
+    matchId: String(matchId),
+    short: shortId(seedNum),
+    chatId: chatId == null ? null : String(chatId),
+    mode,
+    seed: seedNum,
+    rng: seedNum,
+    version: 0,
+    phase: 'LOBBY',
+    step: 0,
+    phaseSeq: 1,
+    phaseStartedAt: now,
+    deadline: now + MODES[mode].lobbyMs,
+    leaderId: String(leaderId),
+    players: [],
+    scene: null,
+    boss: null,
+    buffs: { bossDmg: 0, bossHpPct: 0 },
+    usedScenes: [],
+    lastResult: null,
+    history: [],
+    outcome: null,
+    summary: null,
+  };
+}
+
+// ---------------------------------------------------------------- reduce
+
+/**
+ * Применяет действие игрока или системы.
+ * Действия игроков: { type, userId, name?, phaseSeq?, ...args }
+ *   JOIN {arch}, LEAVE, START, CANCEL, PRESET {preset}, VOTE {choice:'A'|'B'}, READY
+ * Системные: { type:'GM_SCENE', phaseSeq, scene }
+ * Перед действием движок сам закрывает просроченную фазу, поэтому поздний клик получит STALE.
+ */
+function reduce(state, action, now) {
+  if (typeof now !== 'number') throw new Error('now (ms) is required');
+  const dl = checkDeadlines(state, now);
+  const s = dl.changed ? dl.state : clone(state);
+  const events = [...dl.events];
+  const fail = (code) => ({ state: dl.changed ? s : state, events, error: { code, message: ERRORS[code] } });
+
+  if (!action || typeof action.type !== 'string') return fail('BAD_ACTION');
+  if (isTerminal(s)) return fail('FINISHED');
+  if (action.phaseSeq != null && Number(action.phaseSeq) !== s.phaseSeq) return fail('STALE');
+
+  const uid = action.userId == null ? null : String(action.userId);
+  const me = uid ? findPlayer(s, uid) : null;
+  const ok = () => { s.version++; return { state: s, events, error: null }; };
+
+  switch (action.type) {
+    case 'JOIN': {
+      if (!uid) return fail('BAD_ACTION');
+      if (!ARCHETYPES[action.arch]) return fail('BAD_ARG');
+      if (s.phase === 'BOSS') return fail('WRONG_PHASE');
+      if (me) {
+        if (s.phase !== 'LOBBY') return fail('WRONG_PHASE'); // класс меняем только в лобби
+        Object.assign(me, newPlayer(uid, action.name ?? me.name, action.arch));
+        events.push({ type: 'PLAYER_CHANGED_CLASS', userId: uid, arch: action.arch });
+        return ok();
+      }
+      if (s.players.length >= LIMITS.maxPlayers) return fail('FULL');
+      s.players.push(newPlayer(uid, action.name, action.arch));
+      events.push({ type: 'PLAYER_JOINED', userId: uid, arch: action.arch, phase: s.phase });
+      return ok();
+    }
+    case 'LEAVE': {
+      if (!me) return fail('NOT_IN_MATCH');
+      if (s.phase !== 'LOBBY') return fail('WRONG_PHASE');
+      s.players = s.players.filter((p) => p.id !== uid);
+      if (s.leaderId === uid && s.players.length) s.leaderId = s.players[0].id;
+      events.push({ type: 'PLAYER_LEFT', userId: uid });
+      return ok();
+    }
+    case 'START': {
+      if (s.phase !== 'LOBBY') return fail('WRONG_PHASE');
+      if (uid !== s.leaderId) return fail('NOT_LEADER');
+      if (s.players.length < LIMITS.minPlayers) return fail('NOT_ENOUGH');
+      openRoom(s, 1, now, events);
+      return ok();
+    }
+    case 'CANCEL': {
+      if (uid !== s.leaderId) return fail('NOT_LEADER');
+      finish(s, 'CANCELLED', now, events);
+      return ok();
+    }
+    case 'PRESET': {
+      if (!me) return fail('NOT_IN_MATCH');
+      if (!PRESETS[action.preset]) return fail('BAD_ARG');
+      me.preset = action.preset;
+      events.push({ type: 'PRESET_SET', userId: uid, preset: action.preset, phase: s.phase });
+      if (s.phase === 'BOSS') { me.acted = true; maybeCloseEarly(s, now, events); }
+      return ok();
+    }
+    case 'READY': {
+      if (!me) return fail('NOT_IN_MATCH');
+      if (s.phase !== 'BOSS') return fail('WRONG_PHASE');
+      me.acted = true;
+      events.push({ type: 'READY', userId: uid });
+      maybeCloseEarly(s, now, events);
+      return ok();
+    }
+    case 'VOTE': {
+      if (!me) return fail('NOT_IN_MATCH');
+      if (s.phase !== 'ROOM') return fail('WRONG_PHASE');
+      if (action.choice !== 'A' && action.choice !== 'B') return fail('BAD_ARG');
+      me.vote = action.choice; me.acted = true;
+      events.push({ type: 'VOTED', userId: uid, choice: action.choice });
+      maybeCloseEarly(s, now, events);
+      return ok();
+    }
+    case 'GM_SCENE': {
+      if (s.phase !== 'ROOM' && s.phase !== 'BOSS') return fail('WRONG_PHASE');
+      if (action.phaseSeq == null) return fail('STALE');
+      const v = validateGmScene(action.scene, s.phase);
+      if (!v.ok) { events.push({ type: 'GM_REJECTED', reason: v.reason }); return fail('BAD_GM'); }
+      applyGmScene(s, v.scene);
+      events.push({ type: 'GM_APPLIED', phase: s.phase, step: s.step });
+      return ok();
+    }
+    default:
+      return fail('BAD_ACTION');
+  }
+}
+
+// ---------------------------------------------------------------- дедлайны
+
+/** Закрывает фазу, если её дедлайн прошёл. Вызывать на любом апдейте (ленивые дедлайны). */
+function checkDeadlines(state, now) {
+  if (isTerminal(state) || now < state.deadline) return { state, events: [], changed: false };
+  const s = clone(state);
+  const events = [{ type: 'DEADLINE', phase: s.phase, step: s.step }];
+  if (s.phase === 'LOBBY') {
+    if (s.players.length >= LIMITS.minPlayers) openRoom(s, 1, now, events);
+    else finish(s, 'CANCELLED', now, events);
+  } else {
+    resolvePhase(s, now, events, true);
+  }
+  s.version++;
+  return { state: s, events, changed: true };
+}
+
+/** Когда движку снова нужно «проснуться» (для глобальной ленивой проверки в БД). null если матч закончен. */
+const nextDeadline = (state) => (isTerminal(state) ? null : state.deadline);
+
+// ---------------------------------------------------------------- фазы
+
+function newPlayer(id, name, arch) {
+  const a = ARCHETYPES[arch];
+  return {
+    id, name: cleanName(name, id), arch, preset: DEFAULT_PRESET[arch],
+    hp: a.hp, maxHp: a.hp, acted: false, vote: null,
+    stats: { dmg: 0, bossDmg: 0, healed: 0, taken: 0, downs: 0 },
+  };
+}
+
+function beginPhase(s, phase, step, now) {
+  s.phase = phase; s.step = step; s.phaseSeq++;
+  s.phaseStartedAt = now; s.deadline = now + phaseMs(s, phase);
+  for (const p of s.players) { p.acted = false; p.vote = null; }
+}
+
+function openRoom(s, k, now, events) {
+  const rng = makeRng(s);
+  const pool = SCENES.filter((x) => !s.usedScenes.includes(x.id));
+  const sc = rng.pick(pool.length ? pool : SCENES);
+  s.usedScenes.push(sc.id);
+  for (const p of s.players) if (p.hp <= 0) p.hp = Math.round(p.maxHp * ROOM_RULES.reviveHpPct);
+  s.scene = {
+    sceneId: sc.id, source: 'fallback', artTag: sc.artTag, enemy: sc.enemy,
+    title: sc.title, text: sc.text, modifier: sc.modifier, roast: s.scene?.roast ?? null,
+    choices: sc.choices.map((id) => ({ id, label: CHOICES[id].label })),
+  };
+  beginPhase(s, 'ROOM', k, now);
+  events.push({ type: 'PHASE_OPENED', phase: 'ROOM', step: k, phaseSeq: s.phaseSeq, needsGmScene: true });
+}
+
+function openBoss(s, round, now, events) {
+  const rng = makeRng(s);
+  const n = s.players.length;
+  if (!s.boss) {
+    const maxHp = Math.round(BOSS.hpByParty[Math.min(n, BOSS.hpByParty.length - 1)] * (1 + s.buffs.bossHpPct));
+    s.boss = { name: BOSS.name, hp: maxHp, maxHp, atk: BOSS.atkBase + BOSS.atkPerPlayer * n, def: BOSS.def, enraged: false, intent: null };
+  }
+  const intents = Object.keys(BOSS_INTENTS).filter((i) => i !== s.boss.intent);
+  s.boss.intent = rng.pick(intents);
+  for (const p of s.players) if (p.hp <= 0) p.hp = Math.round(p.maxHp * BOSS.reviveHpPct);
+  const it = BOSS_INTENTS[s.boss.intent];
+  s.scene = {
+    sceneId: `BOSS_${s.boss.intent}`, source: 'fallback', artTag: 'boss', enemy: null,
+    title: s.boss.name, text: it.text,
+    modifier: 'MOD_NONE', roast: s.scene?.roast ?? null, choices: [],
+  };
+  beginPhase(s, 'BOSS', round, now);
+  events.push({ type: 'PHASE_OPENED', phase: 'BOSS', step: round, phaseSeq: s.phaseSeq, intent: s.boss.intent, needsGmScene: true });
+}
+
+function maybeCloseEarly(s, now, events) {
+  if (s.players.length && s.players.every((p) => p.acted)) {
+    events.push({ type: 'EARLY_CLOSE', phase: s.phase, step: s.step });
+    resolvePhase(s, now, events, false);
+  }
+}
+
+function resolvePhase(s, now, events, byDeadline) {
+  if (s.phase === 'ROOM') resolveRoom(s, now, events, byDeadline);
+  else if (s.phase === 'BOSS') resolveBoss(s, now, events, byDeadline);
+}
+
+function tallyVotes(s, rng) {
+  const votes = { A: 0, B: 0 };
+  for (const p of s.players) if (p.vote) votes[p.vote]++;
+  let pick; let reason;
+  if (votes.A === 0 && votes.B === 0) { pick = rng.chance(0.5) ? 'A' : 'B'; reason = 'NO_VOTES'; }
+  else if (votes.A !== votes.B) { pick = votes.A > votes.B ? 'A' : 'B'; reason = 'MAJORITY'; }
+  else {
+    const leaderVote = findPlayer(s, s.leaderId)?.vote;
+    if (leaderVote) { pick = leaderVote; reason = 'LEADER'; } else { pick = rng.chance(0.5) ? 'A' : 'B'; reason = 'COIN'; }
+  }
+  return { votes, pick, reason };
+}
+
+function heroesFromPlayers(s) {
+  return s.players.filter((p) => p.hp > 0).map((p) => ({ id: p.id, arch: p.arch, preset: p.preset, hp: p.hp, maxHp: p.maxHp }));
+}
+
+function applyFight(s, result, isBoss) {
+  const fighters = [];
+  for (const p of s.players) {
+    const h = result.heroes.find((x) => x.id === p.id);
+    const st = result.stats[p.id] ?? { dmg: 0, healed: 0, taken: 0, downed: false, countered: false };
+    const hpBefore = p.hp;
+    if (h) p.hp = h.hp;
+    p.stats.dmg += st.dmg; p.stats.healed += st.healed; p.stats.taken += st.taken;
+    if (isBoss) p.stats.bossDmg += st.dmg;
+    if (st.downed) p.stats.downs++;
+    fighters.push({
+      user_id: p.id, archetype: p.arch, preset: p.preset, hp_before: hpBefore, hp_after: p.hp, max_hp: p.maxHp,
+      dmg_dealt: st.dmg, healed: st.healed, downed: st.downed || (hpBefore <= 0), countered: st.countered, sat_out: !h,
+    });
+  }
+  return fighters;
+}
+
+function resolveRoom(s, now, events, byDeadline) {
+  const rng = makeRng(s);
+  const k = s.step;
+  const n = Math.max(1, s.players.length);
+  const t = tallyVotes(s, rng);
+  const choice = s.scene.choices[t.pick === 'A' ? 0 : 1];
+  const cdef = CHOICES[choice.id];
+  const tmpl = ENEMIES[s.scene.enemy] ?? ENEMIES.RAT;
+  const scale = ROOM_SCALE ** (k - 1);
+  const enemyHpMult = cdef.effects.enemy_hp_mult ?? 1;
+  const enemies = Array.from({ length: n }, (_, i) => {
+    const hp = Math.round(tmpl.hp * scale * enemyHpMult);
+    return { key: `E${i + 1}`, name: tmpl.name, hp, maxHp: hp, atk: Math.round(tmpl.atk * scale), def: tmpl.def, isBoss: false };
+  });
+  const res = simulateFight({
+    heroes: heroesFromPlayers(s), enemies, effects: [MODIFIERS[s.scene.modifier].effects, cdef.effects],
+    rng, ticks: LIMITS.ticksPerFight, partySize: n,
+  });
+  const fighters = applyFight(s, res, false);
+  const outcome = res.won ? 'WIN' : 'LOSS';
+  let reward = 0;
+  if (res.won) { reward = cdef.effects.reward_boss_dmg ?? 0; s.buffs.bossDmg = round2(s.buffs.bossDmg + reward); }
+  else s.buffs.bossHpPct = round2(s.buffs.bossHpPct + ROOM_RULES.lossBossHpPct);
+
+  const report = {
+    phase: 'ROOM', step: k, outcome, choice_id: choice.id, choice_key: t.pick, vote_reason: t.reason, votes: t.votes,
+    by_deadline: byDeadline, modifier_id: s.scene.modifier, scene_id: s.scene.sceneId, boss: null,
+    reward_boss_dmg: reward, wiped: res.wiped, fighters,
+    enemies: res.enemies.map((e) => ({ key: e.key, name: e.name, hp: e.hp, max_hp: e.maxHp })),
+  };
+  // Отдых после комнаты
+  for (const p of s.players) {
+    if (p.hp <= 0) p.hp = Math.round(p.maxHp * ROOM_RULES.reviveHpPct);
+    p.hp = Math.min(p.maxHp, p.hp + Math.round(p.maxHp * ROOM_RULES.restHealPct));
+  }
+  record(s, report, res.log, events, 'ROOM_RESOLVED');
+  if (k < LIMITS.rooms) openRoom(s, k + 1, now, events);
+  else {
+    for (const p of s.players) p.hp = Math.min(p.maxHp, p.hp + Math.round(p.maxHp * ROOM_RULES.preBossHealPct));
+    openBoss(s, 1, now, events);
+  }
+}
+
+function resolveBoss(s, now, events, byDeadline) {
+  const rng = makeRng(s);
+  const r = s.step;
+  const b = s.boss;
+  const hpBefore = b.hp;
+  const intent = b.intent;
+  const res = simulateFight({
+    heroes: heroesFromPlayers(s),
+    enemies: [{ key: 'BOSS', name: b.name, hp: b.hp, maxHp: b.maxHp, atk: b.atk, def: b.def, isBoss: true, enraged: b.enraged }],
+    effects: [MODIFIERS[s.scene.modifier].effects, { dmg_mult: { ALL: 1 + s.buffs.bossDmg } }],
+    rng, ticks: LIMITS.ticksPerFight, intent, partySize: s.players.length,
+  });
+  const fighters = applyFight(s, res, true);
+  b.hp = res.enemies[0].hp; b.enraged = res.enemies[0].enraged || false;
+  const killed = b.hp <= 0;
+  const report = {
+    phase: 'BOSS', step: r, outcome: killed ? 'WIN' : 'LOSS', choice_id: null, by_deadline: byDeadline,
+    modifier_id: s.scene.modifier, scene_id: s.scene.sceneId, wiped: res.wiped, fighters,
+    boss: { intent, hp_before: hpBefore, hp_after: b.hp, max_hp: b.maxHp, enraged: b.enraged },
+  };
+  record(s, report, res.log, events, 'BOSS_ROUND_RESOLVED');
+  if (killed) finish(s, 'VICTORY', now, events);
+  else if (r >= LIMITS.bossRounds) finish(s, 'DEFEAT', now, events);
+  else openBoss(s, r + 1, now, events);
+}
+
+function record(s, report, log, events, type) {
+  const roast = fallbackRoast(s, report);
+  s.lastResult = { report, log: log.slice(-40), roast };
+  if (s.scene) s.scene.roast = roast;
+  s.history.push(report);
+  events.push({ type, report });
+}
+
+function finish(s, outcome, now, events) {
+  s.phase = 'SUMMARY'; s.step = 0; s.phaseSeq++; s.phaseStartedAt = now; s.deadline = now;
+  s.outcome = outcome;
+  for (const p of s.players) { p.acted = false; p.vote = null; }
+  const table = s.players.map((p) => ({
+    user_id: p.id, name: p.name, archetype: p.arch,
+    dmg: p.stats.dmg, boss_dmg: p.stats.bossDmg, healed: p.stats.healed, taken: p.stats.taken, downs: p.stats.downs,
+    score: p.stats.bossDmg * 2 + (p.stats.dmg - p.stats.bossDmg) + p.stats.healed + Math.round(p.stats.taken / 2),
+  })).sort((a, b) => b.score - a.score);
+  s.summary = {
+    outcome, boss_hp_left: s.boss ? s.boss.hp : null, boss_max_hp: s.boss ? s.boss.maxHp : null,
+    rooms_won: s.history.filter((r) => r.phase === 'ROOM' && r.outcome === 'WIN').length,
+    boss_rounds: s.history.filter((r) => r.phase === 'BOSS').length,
+    mvp: table[0]?.user_id ?? null, table,
+  };
+  events.push({ type: 'MATCH_ENDED', outcome, summary: s.summary });
+}
+
+const round2 = (x) => Math.round(x * 100) / 100;
+
+// ---------------------------------------------------------------- AI GM
+
+const GM_LIMITS = { title: 36, text: 140, roast: 120, label: 32 };
+
+/** Проверка ответа GM. Возвращает {ok, scene|reason}. Тексты режутся, неизвестные id отклоняются. */
+function validateGmScene(scene, phase) {
+  if (!scene || typeof scene !== 'object') return { ok: false, reason: 'not_object' };
+  const str = (v, max) => (typeof v === 'string' && v.trim() ? v.replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, max) : null);
+  const out = {
+    sceneId: typeof scene.scene_id === 'string' ? scene.scene_id.slice(0, 32) : null,
+    title: str(scene.title, GM_LIMITS.title),
+    text: str(scene.text, GM_LIMITS.text),
+    roast: str(scene.roast, GM_LIMITS.roast),
+    modifier: scene.modifier_id ?? null,
+    choices: null,
+  };
+  if (!out.title || !out.text) return { ok: false, reason: 'missing_text' };
+  if (out.modifier != null && !MODIFIERS[out.modifier]) return { ok: false, reason: 'bad_modifier' };
+  if (phase === 'ROOM' && scene.choices != null) {
+    if (!Array.isArray(scene.choices) || scene.choices.length !== 2) return { ok: false, reason: 'bad_choices' };
+    const ids = scene.choices.map((c) => c?.id);
+    if (!ids.every((id) => CHOICES[id]) || ids[0] === ids[1]) return { ok: false, reason: 'bad_choice_id' };
+    out.choices = scene.choices.map((c) => ({ id: c.id, label: str(c.label, GM_LIMITS.label) ?? CHOICES[c.id].label }));
+  }
+  return { ok: true, scene: out };
+}
+
+function applyGmScene(s, g) {
+  const sc = s.scene;
+  sc.source = 'gm';
+  sc.title = g.title; sc.text = g.text;
+  if (g.sceneId) sc.gmSceneId = g.sceneId;
+  if (g.roast) sc.roast = g.roast;
+  const untouched = s.players.every((p) => !p.acted);
+  if (untouched) {
+    if (g.modifier) sc.modifier = g.modifier;
+    if (g.choices) sc.choices = g.choices;
+  } else if (g.choices) {
+    // Голоса уже есть: меняем только подписи совпадающих вариантов
+    sc.choices = sc.choices.map((c, i) => (g.choices[i]?.id === c.id ? { ...c, label: g.choices[i].label } : c));
+  }
+}
+
+// ---------------------------------------------------------------- roast-фоллбэк
+
+function fallbackRoast(s, report) {
+  const name = (id) => findPlayer(s, id)?.name ?? '???';
+  const f = report.fighters.filter((x) => !x.sat_out);
+  if (report.wiped) return ROASTS.wipe;
+  if (report.vote_reason === 'NO_VOTES') return ROASTS.noVotes;
+  const reckless = f.find((x) => x.preset === 'AGGRO' && x.downed && x.hp_before < x.max_hp * 0.4);
+  if (reckless) return ROASTS.aggroLowHp.replace('{name}', name(reckless.user_id)).replace('{hp}', String(Math.round((reckless.hp_before / reckless.max_hp) * 100)));
+  if (report.boss && f.length && f.filter((x) => x.countered).length * 2 >= f.length) {
+    return ROASTS.bossCounter.replace('{intent}', `«${BOSS_INTENTS[report.boss.intent].label}»`);
+  }
+  const topDmg = [...f].sort((a, b) => b.dmg_dealt - a.dmg_dealt)[0];
+  const topHeal = [...f].sort((a, b) => b.healed - a.healed)[0];
+  if (topHeal && topDmg && topHeal.healed > topDmg.dmg_dealt * 0.6) return ROASTS.topHeal.replace('{name}', name(topHeal.user_id)).replace('{heal}', String(topHeal.healed));
+  if (topDmg && topDmg.dmg_dealt > 0) return ROASTS.topDamage.replace('{name}', name(topDmg.user_id)).replace('{dmg}', String(topDmg.dmg_dealt));
+  return ROASTS.generic;
+}
+
+// ---- src/view.js
+// Слой представления. Движок ничего не знает о Telegram: отсюда выходит BoardViewModel,
+// а рендереры (rich-сообщение, HTML-виджет, простой текст) превращают его в конкретный формат.
+
+const pct = (a, b) => (b > 0 ? Math.max(0, Math.min(100, Math.round((a / b) * 100))) : 0);
+
+function badgeFor(s) {
+  switch (s.phase) {
+    case 'LOBBY': return 'Сбор отряда';
+    case 'ROOM': return `Комната ${s.step}/${LIMITS.rooms}`;
+    case 'BOSS': return `Босс · раунд ${s.step}/${LIMITS.bossRounds}`;
+    default: return s.outcome === 'VICTORY' ? 'Победа' : s.outcome === 'DEFEAT' ? 'Поражение' : 'Рейд отменён';
+  }
+}
+
+function partyRow(s, p) {
+  const a = ARCHETYPES[p.arch];
+  const pr = PRESETS[p.preset];
+  return {
+    id: p.id, name: p.name, arch: p.arch, archLabel: a.label, emoji: a.emoji,
+    preset: p.preset, presetLabel: pr.label, presetEmoji: pr.emoji,
+    hp: p.hp, maxHp: p.maxHp, pct: pct(p.hp, p.maxHp), downed: p.hp <= 0,
+    acted: p.acted, isLeader: p.id === s.leaderId,
+  };
+}
+
+function lastResultView(s) {
+  const lr = s.lastResult;
+  if (!lr) return null;
+  const r = lr.report;
+  const name = (id) => s.players.find((p) => p.id === id)?.name ?? '???';
+  const lines = [];
+  if (r.phase === 'ROOM') {
+    const ch = CHOICES[r.choice_id];
+    const why = { MAJORITY: 'большинством', LEADER: 'голосом лидера', COIN: 'жребием', NO_VOTES: 'жребием, никто не голосовал' }[r.vote_reason];
+    lines.push(`Выбрали «${ch.label}» ${why}`);
+    if (r.outcome === 'WIN') lines.push(r.reward_boss_dmg > 0 ? `Комната зачищена. Трофей: +${Math.round(r.reward_boss_dmg * 100)}% урона по боссу` : 'Комната зачищена');
+    else lines.push('Отряд отступил. Босс стал крепче: +10% HP');
+  } else {
+    lines.push(`Босс: ${r.boss.hp_before} → ${r.boss.hp_after} HP${r.boss.enraged ? ' · в ярости' : ''}`);
+  }
+  for (const f of r.fighters) {
+    if (f.sat_out) { lines.push(`${ARCHETYPES[f.archetype].emoji} ${name(f.user_id)}: без сознания`); continue; }
+    const bits = [`${f.dmg_dealt} урона`];
+    if (f.healed) bits.push(`${f.healed} лечения`);
+    if (f.countered) bits.push('контр!');
+    if (f.downed) bits.push('упал');
+    lines.push(`${ARCHETYPES[f.archetype].emoji} ${name(f.user_id)}: ${bits.join(', ')}`);
+  }
+  const title = r.phase === 'ROOM'
+    ? `Итог комнаты ${r.step}: ${r.outcome === 'WIN' ? 'победа' : 'провал'}`
+    : `Итог раунда ${r.step}: ${r.outcome === 'WIN' ? 'босс повержен' : 'босс держится'}`;
+  return { title, outcome: r.outcome, phase: r.phase, step: r.step, lines, roast: lr.roast };
+}
+
+/**
+ * Общая доска рейда для всех. Не содержит ничего персонального.
+ * @param {object} s MatchState
+ */
+function buildBoardViewModel(s) {
+  const sc = s.scene;
+  const showScene = (s.phase === 'ROOM' || s.phase === 'BOSS') && sc;
+  const active = s.phase === 'ROOM' || s.phase === 'BOSS';
+  const vm = {
+    matchId: s.matchId, short: s.short, version: s.version, phaseSeq: s.phaseSeq,
+    phase: s.phase, step: s.step, outcome: s.outcome,
+    header: { title: s.phase === 'SUMMARY' ? 'Хроника рейда' : showScene ? sc.title : 'ThreadRaid', badge: badgeFor(s) },
+    deadline: s.phase === 'SUMMARY' ? null : { at: s.deadline, soft: s.phase !== 'LOBBY' },
+    progress: active
+      ? { acted: s.players.filter((p) => p.acted).length, total: s.players.length, waitingFor: s.players.filter((p) => !p.acted).map((p) => p.name) }
+      : null,
+    scene: showScene
+      ? { title: sc.title, text: sc.text, artTag: sc.artTag, source: sc.source, modifier: { id: sc.modifier, label: MODIFIERS[sc.modifier].label, desc: MODIFIERS[sc.modifier].desc } }
+      : null,
+    boss: s.boss
+      ? (() => {
+        const it = s.boss.intent ? BOSS_INTENTS[s.boss.intent] : null;
+        return {
+          name: s.boss.name, hp: s.boss.hp, maxHp: s.boss.maxHp, pct: pct(s.boss.hp, s.boss.maxHp), enraged: s.boss.enraged,
+          intent: it && s.phase === 'BOSS' ? { id: s.boss.intent, label: it.label, hint: it.hint, counter: it.counter, counterLabel: PRESETS[it.counter].label } : null,
+        };
+      })()
+      : null,
+    party: s.players.map((p) => partyRow(s, p)),
+    vote: s.phase === 'ROOM'
+      ? { options: sc.choices.map((c, i) => {
+        const key = i === 0 ? 'A' : 'B';
+        return { key, id: c.id, label: c.label, hint: CHOICES[c.id].hint, votes: s.players.filter((p) => p.vote === key).length };
+      }) }
+      : null,
+    buffs: { bossDmgPct: Math.round(s.buffs.bossDmg * 100), bossHpPct: Math.round(s.buffs.bossHpPct * 100) },
+    last: lastResultView(s),
+    roast: sc?.roast ?? s.lastResult?.roast ?? null,
+    summary: s.summary,
+    slots: { used: s.players.length, max: LIMITS.maxPlayers },
+    buttons: boardButtons(s),
+  };
+  return vm;
+}
+
+function boardButtons(s) {
+  const b = (text, cmd, arg) => ({ text, data: encodeButton(s, cmd, arg) });
+  switch (s.phase) {
+    case 'LOBBY': {
+      const rows = [Object.entries(ARCHETYPES).map(([, a]) => b(`${a.emoji} ${a.label}`, 'J', a.code))];
+      rows.push([b('⚙️ Мой пресет', 'M'), b('▶️ Старт', 'S')]);
+      return rows;
+    }
+    case 'ROOM': {
+      const rows = s.scene.choices.map((c, i) => {
+        const key = i === 0 ? 'A' : 'B';
+        const n = s.players.filter((p) => p.vote === key).length;
+        return [b(`${key}: ${c.label}${n ? ` · ${n}` : ''}`, 'V', key)];
+      });
+      rows.push([b('⚙️ Мой пресет', 'M'), b('👥 Отряд', 'T')]);
+      return rows;
+    }
+    case 'BOSS':
+      return [
+        Object.values(PRESETS).map((p) => b(`${p.emoji} ${p.label}`, 'P', p.code)),
+        [b('✅ Оставить пресет', 'R'), b('👥 Отряд', 'T')],
+      ];
+    default:
+      return [];
+  }
+}
+
+/**
+ * Личное меню игрока (эфемерное сообщение в rich-рендере или локальная вкладка в виджете).
+ */
+function buildPersonalViewModel(s, userId) {
+  const me = s.players.find((p) => p.id === String(userId));
+  const b = (text, cmd, arg) => ({ text, data: encodeButton(s, cmd, arg) });
+  const canJoin = (s.phase === 'LOBBY' || s.phase === 'ROOM') && s.players.length < LIMITS.maxPlayers;
+  if (!me) {
+    return {
+      joined: false,
+      lines: [canJoin ? 'Ты ещё не в отряде. Выбери класс:' : 'Отряд уже в бою, следи за доской.'],
+      buttons: canJoin ? [Object.values(ARCHETYPES).map((a) => b(`${a.emoji} ${a.label}`, 'J', a.code))] : [],
+    };
+  }
+  const a = ARCHETYPES[me.arch];
+  const lines = [
+    `${a.emoji} ${a.label} · ${me.hp}/${me.maxHp} HP`,
+    `Пассивка: ${a.passive}`,
+    `Пресет: ${PRESETS[me.preset].emoji} ${PRESETS[me.preset].label} (${PRESETS[me.preset].hint})`,
+  ];
+  if (s.phase === 'BOSS' && s.boss?.intent) {
+    const it = BOSS_INTENTS[s.boss.intent];
+    lines.push(`Босс готовит «${it.label}». Контр: ${PRESETS[it.counter].label}`);
+  }
+  const buttons = [];
+  if (s.phase !== 'SUMMARY') {
+    buttons.push(Object.values(PRESETS).map((p) => b(`${p.code === PRESETS[me.preset].code ? '● ' : ''}${p.emoji} ${p.label}`, 'P', p.code)));
+  }
+  if (s.phase === 'LOBBY') {
+    buttons.push(Object.values(ARCHETYPES).map((x) => b(`${x.code === a.code ? '● ' : ''}${x.emoji} ${x.label}`, 'J', x.code)));
+    buttons.push([b('🚪 Выйти', 'L')]);
+  }
+  return { joined: true, me: partyRow(s, me), lines, buttons };
+}
+
+// ---------------------------------------------------------------- виджет
+
+const PHASE_IDX = { LOBBY: 0, ROOM: 1, BOSS: 2, SUMMARY: 3 };
+const ARCH_IDX = Object.keys(ARCHETYPES);
+const PRESET_IDX = Object.keys(PRESETS);
+const INTENT_IDX = Object.keys(BOSS_INTENTS);
+const MOD_IDX = Object.keys(MODIFIERS);
+const OUTCOME_IDX = { VICTORY: 1, DEFEAT: 2, CANCELLED: 3 };
+
+/**
+ * Компактное состояние для chatData HTML-виджета (≤1024 байт): только числа.
+ * Тексты (сцена, roast) идут в подпись сообщения, имена — в publicData или подпись.
+ * Индексы перечислений экспортированы как WIDGET_ENUMS, чтобы шаблон виджета их расшифровал.
+ */
+function toWidgetData(s) {
+  const data = {
+    k: s.short, v: s.version, s: s.phaseSeq, p: PHASE_IDX[s.phase], st: s.step,
+    d: Math.floor(s.deadline / 1000),
+    m: s.scene ? MOD_IDX.indexOf(s.scene.modifier) : 0,
+    h: s.players.map((p) => [ARCH_IDX.indexOf(p.arch), PRESET_IDX.indexOf(p.preset), p.hp, p.maxHp, p.acted ? 1 : 0]),
+  };
+  if (s.boss) data.b = [s.boss.hp, s.boss.maxHp, s.boss.intent ? INTENT_IDX.indexOf(s.boss.intent) : -1, s.boss.enraged ? 1 : 0];
+  if (s.phase === 'ROOM') data.c = ['A', 'B'].map((k) => s.players.filter((p) => p.vote === k).length);
+  if (s.outcome) data.o = OUTCOME_IDX[s.outcome];
+  const json = JSON.stringify(data);
+  const bytes = utf8Bytes(json);
+  if (bytes > 1024) throw new Error(`widget chatData too big: ${bytes} bytes`);
+  return json;
+}
+
+const WIDGET_ENUMS = { phases: Object.keys(PHASE_IDX), archetypes: ARCH_IDX, presets: PRESET_IDX, intents: INTENT_IDX, modifiers: MOD_IDX, outcomes: [null, 'VICTORY', 'DEFEAT', 'CANCELLED'] };
+
+// ---- src/render-text.js
+// Запасной рендерер: обычное сообщение с parse_mode HTML + inline-клавиатура.
+// Работает на любом клиенте и любой версии Bot API. Rich-рендерер и виджет строятся
+// из того же BoardViewModel, этот нужен как гарантированный фоллбэк и для отладки.
+
+const esc = (t) => String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+/** Полоска из символов ▰▱. */
+function bar(percent, width = 10) {
+  const full = Math.round((Math.max(0, Math.min(100, percent)) / 100) * width);
+  return '▰'.repeat(full) + '▱'.repeat(width - full);
+}
+
+/** Время дедлайна текстом «до 16:30». tzOffsetMin — смещение часового пояса чата (по умолчанию МСК). */
+function formatDeadline(at, tzOffsetMin = 180) {
+  const d = new Date(at + tzOffsetMin * 60e3);
+  const hh = String(d.getUTCHours()).padStart(2, '0');
+  const mm = String(d.getUTCMinutes()).padStart(2, '0');
+  return `до ${hh}:${mm}`;
+}
+
+/**
+ * @param {object} vm BoardViewModel
+ * @param {{tzOffsetMin?:number}} [opts]
+ * @returns {{text:string, parse_mode:'HTML', reply_markup:{inline_keyboard:Array}}}
+ */
+function renderBoardHtml(vm, opts = {}) {
+  const L = [];
+  L.push(`<b>${esc(vm.header.title)}</b> · ${esc(vm.header.badge)}`);
+  if (vm.deadline) {
+    const tail = vm.deadline.soft ? ' или когда все походят' : '';
+    L.push(`⏳ ${formatDeadline(vm.deadline.at, opts.tzOffsetMin)}${tail}`);
+  }
+  if (vm.scene) {
+    L.push('');
+    L.push(esc(vm.scene.text));
+    if (vm.scene.modifier.id !== 'MOD_NONE') L.push(`🌀 <i>${esc(vm.scene.modifier.label)}: ${esc(vm.scene.modifier.desc)}</i>`);
+  }
+  if (vm.boss) {
+    L.push('');
+    L.push(`👹 <b>${esc(vm.boss.name)}</b> ${bar(vm.boss.pct)} ${vm.boss.hp}/${vm.boss.maxHp}${vm.boss.enraged ? ' 🔥' : ''}`);
+    if (vm.boss.intent) L.push(`Готовит «${esc(vm.boss.intent.label)}»: ${esc(vm.boss.intent.hint)}. Контр: <b>${esc(vm.boss.intent.counterLabel)}</b>`);
+  }
+  L.push('');
+  if (!vm.party.length) L.push('<i>Отряд пуст. Выбери класс, чтобы вступить.</i>');
+  for (const p of vm.party) {
+    const mark = vm.progress ? (p.acted ? '✅' : '⌛') : '';
+    L.push(`${p.emoji} ${esc(p.name)}${p.isLeader ? ' 👑' : ''} ${bar(p.pct, 8)} ${p.hp}/${p.maxHp} · ${p.presetEmoji} ${esc(p.presetLabel)} ${mark}`.trim());
+  }
+  if (vm.phase === 'LOBBY') L.push(`<i>Мест: ${vm.slots.used}/${vm.slots.max}. Лидер жмёт «Старт».</i>`);
+  if (vm.vote) {
+    L.push('');
+    for (const o of vm.vote.options) L.push(`<b>${o.key}</b>: ${esc(o.label)} — <i>${esc(o.hint)}</i>`);
+  }
+  if (vm.buffs.bossDmgPct || vm.buffs.bossHpPct) {
+    const b = [];
+    if (vm.buffs.bossDmgPct) b.push(`урон по боссу +${vm.buffs.bossDmgPct}%`);
+    if (vm.buffs.bossHpPct) b.push(`HP босса +${vm.buffs.bossHpPct}%`);
+    L.push(`🎒 ${b.join(', ')}`);
+  }
+  if (vm.last && vm.phase !== 'LOBBY') {
+    L.push('');
+    L.push(`<blockquote expandable><b>${esc(vm.last.title)}</b>\n${vm.last.lines.map(esc).join('\n')}</blockquote>`);
+  }
+  if (vm.roast) L.push(`🎙 <i>${esc(vm.roast)}</i>`);
+  if (vm.summary) {
+    L.push('');
+    const s = vm.summary;
+    L.push(`<b>${s.outcome === 'VICTORY' ? '🏆 Босс повержен' : s.outcome === 'DEFEAT' ? '💀 Босс устоял' : 'Рейд отменён'}</b>`);
+    if (s.boss_max_hp) L.push(`Комнат зачищено: ${s.rooms_won}/3 · раундов с боссом: ${s.boss_rounds}`);
+    s.table.forEach((r, i) => {
+      const p = vm.party.find((x) => x.id === r.user_id);
+      L.push(`${i === 0 ? '⭐' : `${i + 1}.`} ${p ? p.emoji : ''} ${esc(r.name)}: ${r.boss_dmg} по боссу, ${r.dmg} всего, ${r.healed} лечения`);
+    });
+  }
+  return {
+    text: L.join('\n'),
+    parse_mode: 'HTML',
+    reply_markup: { inline_keyboard: vm.buttons.map((row) => row.map((b) => ({ text: b.text, callback_data: b.data }))) },
+  };
+}
+
+/** Короткая подпись для виджета: текстовый минимум для старых клиентов + тексты GM. */
+function renderWidgetCaption(vm, opts = {}) {
+  const parts = [`${vm.header.title} · ${vm.header.badge}`];
+  if (vm.deadline) parts.push(`⏳ ${formatDeadline(vm.deadline.at, opts.tzOffsetMin)}`);
+  if (vm.scene) parts.push(vm.scene.text);
+  if (vm.roast) parts.push(`🎙 ${vm.roast}`);
+  return parts.join('\n').slice(0, 1024);
+}
+
+/** Личное меню в виде HTML (эфемерное сообщение). */
+function renderPersonalHtml(pvm) {
+  return {
+    text: pvm.lines.map(esc).join('\n'),
+    parse_mode: 'HTML',
+    reply_markup: { inline_keyboard: pvm.buttons.map((row) => row.map((b) => ({ text: b.text, callback_data: b.data }))) },
+  };
+}
+
+const content = Object.freeze({ ENGINE_VERSION, SCHEMA_VERSION, MODES, LIMITS, ARCHETYPES, PRESETS, DEFAULT_PRESET, MODIFIERS, CHOICES, ENEMIES, ROOM_SCALE, ROOM_RULES, SCENES, BOSS_INTENTS, COUNTER_BONUS, BOSS, ROASTS });
+export { createMatch, reduce, checkDeadlines, nextDeadline, validateGmScene, ERRORS, PHASES, OUTCOMES, buildBoardViewModel, buildPersonalViewModel, toWidgetData, WIDGET_ENUMS, encodeButton, decodeButton, buttonToAction, utf8Bytes, MAX_BYTES, renderBoardHtml, renderPersonalHtml, renderWidgetCaption, bar, formatDeadline, simulateFight, combineEffects, content };

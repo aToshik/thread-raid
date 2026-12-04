@@ -1,0 +1,664 @@
+{
+  "schema": 1,
+  "engine": "0.1.0",
+  "matchId": "raid_example",
+  "short": "vu01",
+  "chatId": "-1001",
+  "mode": "FAST",
+  "seed": 2347908769,
+  "rng": 3092474233,
+  "version": 12,
+  "phase": "BOSS",
+  "step": 2,
+  "phaseSeq": 6,
+  "phaseStartedAt": 1796386140000,
+  "deadline": 1796386320000,
+  "leaderId": "101",
+  "players": [
+    {
+      "id": "101",
+      "name": "Тошик",
+      "arch": "GUARD",
+      "preset": "DEFEND",
+      "hp": 93,
+      "maxHp": 150,
+      "acted": false,
+      "vote": null,
+      "stats": {
+        "dmg": 141,
+        "bossDmg": 27,
+        "healed": 0,
+        "taken": 162,
+        "downs": 0
+      }
+    },
+    {
+      "id": "102",
+      "name": "Маша",
+      "arch": "SPARK",
+      "preset": "DEFEND",
+      "hp": 77,
+      "maxHp": 90,
+      "acted": false,
+      "vote": null,
+      "stats": {
+        "dmg": 215,
+        "bossDmg": 20,
+        "healed": 120,
+        "taken": 52,
+        "downs": 0
+      }
+    },
+    {
+      "id": "103",
+      "name": "Гриша",
+      "arch": "BLADE",
+      "preset": "DEFEND",
+      "hp": 11,
+      "maxHp": 100,
+      "acted": false,
+      "vote": null,
+      "stats": {
+        "dmg": 365,
+        "bossDmg": 104,
+        "healed": 0,
+        "taken": 113,
+        "downs": 0
+      }
+    }
+  ],
+  "scene": {
+    "sceneId": "BOSS_SMASH",
+    "source": "fallback",
+    "artTag": "boss",
+    "enemy": null,
+    "title": "Архитектор Сбоев",
+    "text": "Архитектор заносит кулак размером с серверную стойку.",
+    "modifier": "MOD_NONE",
+    "roast": "Гриша сегодня главный аргумент отряда: 104 урона.",
+    "choices": []
+  },
+  "boss": {
+    "name": "Архитектор Сбоев",
+    "hp": 539,
+    "maxHp": 690,
+    "atk": 31,
+    "def": 4,
+    "enraged": false,
+    "intent": "SMASH"
+  },
+  "buffs": {
+    "bossDmg": 0.25,
+    "bossHpPct": 0
+  },
+  "usedScenes": [
+    "R04",
+    "R05",
+    "R06"
+  ],
+  "lastResult": {
+    "report": {
+      "phase": "BOSS",
+      "step": 1,
+      "outcome": "LOSS",
+      "choice_id": null,
+      "by_deadline": false,
+      "modifier_id": "MOD_NONE",
+      "scene_id": "BOSS_BULWARK",
+      "wiped": false,
+      "fighters": [
+        {
+          "user_id": "101",
+          "archetype": "GUARD",
+          "preset": "DEFEND",
+          "hp_before": 150,
+          "hp_after": 93,
+          "max_hp": 150,
+          "dmg_dealt": 27,
+          "healed": 0,
+          "downed": false,
+          "countered": false,
+          "sat_out": false
+        },
+        {
+          "user_id": "102",
+          "archetype": "SPARK",
+          "preset": "DEFEND",
+          "hp_before": 90,
+          "hp_after": 77,
+          "max_hp": 90,
+          "dmg_dealt": 20,
+          "healed": 48,
+          "downed": false,
+          "countered": false,
+          "sat_out": false
+        },
+        {
+          "user_id": "103",
+          "archetype": "BLADE",
+          "preset": "DEFEND",
+          "hp_before": 100,
+          "hp_after": 11,
+          "max_hp": 100,
+          "dmg_dealt": 104,
+          "healed": 0,
+          "downed": false,
+          "countered": false,
+          "sat_out": false
+        }
+      ],
+      "boss": {
+        "intent": "BULWARK",
+        "hp_before": 690,
+        "hp_after": 539,
+        "max_hp": 690,
+        "enraged": false
+      }
+    },
+    "log": [
+      {
+        "t": 1,
+        "kind": "hit",
+        "src": "101",
+        "dst": "BOSS",
+        "amount": 5
+      },
+      {
+        "t": 1,
+        "kind": "hit",
+        "src": "102",
+        "dst": "BOSS",
+        "amount": 5
+      },
+      {
+        "t": 1,
+        "kind": "hit",
+        "src": "103",
+        "dst": "BOSS",
+        "amount": 14
+      },
+      {
+        "t": 1,
+        "kind": "hit",
+        "src": "BOSS",
+        "dst": "101",
+        "amount": 18
+      },
+      {
+        "t": 1,
+        "kind": "hit",
+        "src": "BOSS",
+        "dst": "101",
+        "amount": 18
+      },
+      {
+        "t": 2,
+        "kind": "hit",
+        "src": "101",
+        "dst": "BOSS",
+        "amount": 5
+      },
+      {
+        "t": 2,
+        "kind": "heal",
+        "src": "102",
+        "dst": "101",
+        "amount": 12
+      },
+      {
+        "t": 2,
+        "kind": "hit",
+        "src": "102",
+        "dst": "BOSS",
+        "amount": 2
+      },
+      {
+        "t": 2,
+        "kind": "hit",
+        "src": "103",
+        "dst": "BOSS",
+        "amount": 15
+      },
+      {
+        "t": 2,
+        "kind": "hit",
+        "src": "BOSS",
+        "dst": "102",
+        "amount": 25
+      },
+      {
+        "t": 2,
+        "kind": "hit",
+        "src": "BOSS",
+        "dst": "103",
+        "amount": 25
+      },
+      {
+        "t": 3,
+        "kind": "hit",
+        "src": "101",
+        "dst": "BOSS",
+        "amount": 6
+      },
+      {
+        "t": 3,
+        "kind": "heal",
+        "src": "102",
+        "dst": "102",
+        "amount": 12
+      },
+      {
+        "t": 3,
+        "kind": "hit",
+        "src": "102",
+        "dst": "BOSS",
+        "amount": 5
+      },
+      {
+        "t": 3,
+        "kind": "hit",
+        "src": "103",
+        "dst": "BOSS",
+        "amount": 18
+      },
+      {
+        "t": 3,
+        "kind": "hit",
+        "src": "BOSS",
+        "dst": "103",
+        "amount": 24
+      },
+      {
+        "t": 3,
+        "kind": "hit",
+        "src": "BOSS",
+        "dst": "101",
+        "amount": 16
+      },
+      {
+        "t": 4,
+        "kind": "hit",
+        "src": "101",
+        "dst": "BOSS",
+        "amount": 6
+      },
+      {
+        "t": 4,
+        "kind": "heal",
+        "src": "102",
+        "dst": "103",
+        "amount": 12
+      },
+      {
+        "t": 4,
+        "kind": "hit",
+        "src": "102",
+        "dst": "BOSS",
+        "amount": 5
+      },
+      {
+        "t": 4,
+        "kind": "hit",
+        "src": "103",
+        "dst": "BOSS",
+        "amount": 17
+      },
+      {
+        "t": 4,
+        "kind": "hit",
+        "src": "BOSS",
+        "dst": "101",
+        "amount": 17
+      },
+      {
+        "t": 4,
+        "kind": "hit",
+        "src": "BOSS",
+        "dst": "103",
+        "amount": 22
+      },
+      {
+        "t": 5,
+        "kind": "hit",
+        "src": "101",
+        "dst": "BOSS",
+        "amount": 5
+      },
+      {
+        "t": 5,
+        "kind": "heal",
+        "src": "102",
+        "dst": "103",
+        "amount": 12
+      },
+      {
+        "t": 5,
+        "kind": "hit",
+        "src": "102",
+        "dst": "BOSS",
+        "amount": 3
+      },
+      {
+        "t": 5,
+        "kind": "crit",
+        "src": "103",
+        "dst": "BOSS",
+        "amount": 40
+      },
+      {
+        "t": 5,
+        "kind": "hit",
+        "src": "BOSS",
+        "dst": "103",
+        "amount": 21
+      },
+      {
+        "t": 5,
+        "kind": "hit",
+        "src": "BOSS",
+        "dst": "103",
+        "amount": 21
+      }
+    ],
+    "roast": "Гриша сегодня главный аргумент отряда: 104 урона."
+  },
+  "history": [
+    {
+      "phase": "ROOM",
+      "step": 1,
+      "outcome": "WIN",
+      "choice_id": "SAFE",
+      "choice_key": "A",
+      "vote_reason": "MAJORITY",
+      "votes": {
+        "A": 3,
+        "B": 0
+      },
+      "by_deadline": false,
+      "modifier_id": "MOD_BOSS_RAGE",
+      "scene_id": "R04",
+      "boss": null,
+      "reward_boss_dmg": 0.05,
+      "wiped": false,
+      "fighters": [
+        {
+          "user_id": "101",
+          "archetype": "GUARD",
+          "preset": "DEFEND",
+          "hp_before": 150,
+          "hp_after": 144,
+          "max_hp": 150,
+          "dmg_dealt": 40,
+          "healed": 0,
+          "downed": false,
+          "countered": false,
+          "sat_out": false
+        },
+        {
+          "user_id": "102",
+          "archetype": "SPARK",
+          "preset": "FOCUS",
+          "hp_before": 90,
+          "hp_after": 81,
+          "max_hp": 90,
+          "dmg_dealt": 65,
+          "healed": 18,
+          "downed": false,
+          "countered": false,
+          "sat_out": false
+        },
+        {
+          "user_id": "103",
+          "archetype": "BLADE",
+          "preset": "AGGRO",
+          "hp_before": 100,
+          "hp_after": 100,
+          "max_hp": 100,
+          "dmg_dealt": 39,
+          "healed": 0,
+          "downed": false,
+          "countered": false,
+          "sat_out": false
+        }
+      ],
+      "enemies": [
+        {
+          "key": "E1",
+          "name": "Глитч-огонёк",
+          "hp": 0,
+          "max_hp": 48
+        },
+        {
+          "key": "E2",
+          "name": "Глитч-огонёк",
+          "hp": 0,
+          "max_hp": 48
+        },
+        {
+          "key": "E3",
+          "name": "Глитч-огонёк",
+          "hp": 0,
+          "max_hp": 48
+        }
+      ]
+    },
+    {
+      "phase": "ROOM",
+      "step": 2,
+      "outcome": "WIN",
+      "choice_id": "LOOT",
+      "choice_key": "A",
+      "vote_reason": "NO_VOTES",
+      "votes": {
+        "A": 0,
+        "B": 0
+      },
+      "by_deadline": true,
+      "modifier_id": "MOD_NONE",
+      "scene_id": "R05",
+      "boss": null,
+      "reward_boss_dmg": 0.15,
+      "wiped": false,
+      "fighters": [
+        {
+          "user_id": "101",
+          "archetype": "GUARD",
+          "preset": "DEFEND",
+          "hp_before": 150,
+          "hp_after": 118,
+          "max_hp": 150,
+          "dmg_dealt": 34,
+          "healed": 0,
+          "downed": false,
+          "countered": false,
+          "sat_out": false
+        },
+        {
+          "user_id": "102",
+          "archetype": "SPARK",
+          "preset": "FOCUS",
+          "hp_before": 90,
+          "hp_after": 90,
+          "max_hp": 90,
+          "dmg_dealt": 44,
+          "healed": 27,
+          "downed": false,
+          "countered": false,
+          "sat_out": false
+        },
+        {
+          "user_id": "103",
+          "archetype": "BLADE",
+          "preset": "AGGRO",
+          "hp_before": 100,
+          "hp_after": 100,
+          "max_hp": 100,
+          "dmg_dealt": 111,
+          "healed": 0,
+          "downed": false,
+          "countered": false,
+          "sat_out": false
+        }
+      ],
+      "enemies": [
+        {
+          "key": "E1",
+          "name": "Дрон-сборщик",
+          "hp": 0,
+          "max_hp": 63
+        },
+        {
+          "key": "E2",
+          "name": "Дрон-сборщик",
+          "hp": 0,
+          "max_hp": 63
+        },
+        {
+          "key": "E3",
+          "name": "Дрон-сборщик",
+          "hp": 0,
+          "max_hp": 63
+        }
+      ]
+    },
+    {
+      "phase": "ROOM",
+      "step": 3,
+      "outcome": "WIN",
+      "choice_id": "RUSH",
+      "choice_key": "A",
+      "vote_reason": "NO_VOTES",
+      "votes": {
+        "A": 0,
+        "B": 0
+      },
+      "by_deadline": true,
+      "modifier_id": "MOD_OVERCHARGE",
+      "scene_id": "R06",
+      "boss": null,
+      "reward_boss_dmg": 0.05,
+      "wiped": false,
+      "fighters": [
+        {
+          "user_id": "101",
+          "archetype": "GUARD",
+          "preset": "DEFEND",
+          "hp_before": 141,
+          "hp_after": 140,
+          "max_hp": 150,
+          "dmg_dealt": 40,
+          "healed": 0,
+          "downed": false,
+          "countered": false,
+          "sat_out": false
+        },
+        {
+          "user_id": "102",
+          "archetype": "SPARK",
+          "preset": "FOCUS",
+          "hp_before": 90,
+          "hp_after": 90,
+          "max_hp": 90,
+          "dmg_dealt": 86,
+          "healed": 27,
+          "downed": false,
+          "countered": false,
+          "sat_out": false
+        },
+        {
+          "user_id": "103",
+          "archetype": "BLADE",
+          "preset": "AGGRO",
+          "hp_before": 100,
+          "hp_after": 100,
+          "max_hp": 100,
+          "dmg_dealt": 111,
+          "healed": 0,
+          "downed": false,
+          "countered": false,
+          "sat_out": false
+        }
+      ],
+      "enemies": [
+        {
+          "key": "E1",
+          "name": "Кабельная крыса",
+          "hp": 0,
+          "max_hp": 79
+        },
+        {
+          "key": "E2",
+          "name": "Кабельная крыса",
+          "hp": 0,
+          "max_hp": 79
+        },
+        {
+          "key": "E3",
+          "name": "Кабельная крыса",
+          "hp": 0,
+          "max_hp": 79
+        }
+      ]
+    },
+    {
+      "phase": "BOSS",
+      "step": 1,
+      "outcome": "LOSS",
+      "choice_id": null,
+      "by_deadline": false,
+      "modifier_id": "MOD_NONE",
+      "scene_id": "BOSS_BULWARK",
+      "wiped": false,
+      "fighters": [
+        {
+          "user_id": "101",
+          "archetype": "GUARD",
+          "preset": "DEFEND",
+          "hp_before": 150,
+          "hp_after": 93,
+          "max_hp": 150,
+          "dmg_dealt": 27,
+          "healed": 0,
+          "downed": false,
+          "countered": false,
+          "sat_out": false
+        },
+        {
+          "user_id": "102",
+          "archetype": "SPARK",
+          "preset": "DEFEND",
+          "hp_before": 90,
+          "hp_after": 77,
+          "max_hp": 90,
+          "dmg_dealt": 20,
+          "healed": 48,
+          "downed": false,
+          "countered": false,
+          "sat_out": false
+        },
+        {
+          "user_id": "103",
+          "archetype": "BLADE",
+          "preset": "DEFEND",
+          "hp_before": 100,
+          "hp_after": 11,
+          "max_hp": 100,
+          "dmg_dealt": 104,
+          "healed": 0,
+          "downed": false,
+          "countered": false,
+          "sat_out": false
+        }
+      ],
+      "boss": {
+        "intent": "BULWARK",
+        "hp_before": 690,
+        "hp_after": 539,
+        "max_hp": 690,
+        "enraged": false
+      }
+    }
+  ],
+  "outcome": null,
+  "summary": null
+}
