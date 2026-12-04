@@ -215,12 +215,12 @@ test('недавние сцены не повторяются', () => {
 test('хроника боя', async () => {
   const boss1 = { phase: 'BOSS', step: 1, outcome: 'WIN', choice_id: null, modifier_id: 'MOD_NONE', boss: { intent: 'SMASH', hp_before: 1500, hp_after: 900, max_hp: 1500 }, fighters: fighters.map((f) => ({ ...f, countered: f.user_id === 'u2' })) };
   const text = GM.renderChronicle([roomReport, { ...roomReport, step: 2, choice_id: 'SNEAK' }, boss1], { names, outcome: 'WIN', match_id: 'raid_1' });
-  assert.match(text, /Хроника рейда: Архитектор Сбоев/);
+  assert.match(text, /Хроника рейда: Король-лич/);
   assert.match(text, /Больше всех урона: Алекс, 420/);
   assert.match(text, /Главный лекарь: Очень-очень-дли…, 135 HP/);
   assert.match(text, /Падений за рейд: 3/);
   assert.match(text, /угаданы: 1 из 1/);
-  assert.match(text, /Прорваться напролом → Прокрасться в обход/);
+  assert.match(text, /Ворваться с боем → Тайный ход/);
   assert.ok(text.length < 1024, 'влезает в подпись');
   const epi = await GM.getEpilogue([roomReport, boss1], { names, outcome: 'WIN' }, { fetch: okResponse({ epilogue: 'Рейд окончен, {p1} снова тащит.', mvp_line: 'Герой дня: {p1}.' }), apiKey: 'k' });
   assert.equal(epi.source, 'llm');
@@ -244,10 +244,10 @@ test('итог матча движка VICTORY/DEFEAT/CANCELLED', () => {
   assert.equal(GM.normalizeOutcome('DEFEAT'), 'LOSS');
   assert.equal(GM.normalizeOutcome('CANCELLED'), 'CANCELLED');
   const win = GM.renderChronicle([roomReport], { names, outcome: 'VICTORY', match_id: 'x' });
-  assert.ok(GM.CHRONICLE_TEMPLATES.outcome_win.some((t) => win.includes(t.replace('{boss}', 'Архитектор Сбоев'))), win);
+  assert.ok(GM.CHRONICLE_TEMPLATES.outcome_win.some((t) => win.includes(t.replace('{boss}', 'Король-лич'))), win);
   assert.ok(!/отступает|устоял|цел\./.test(win));
   const cancel = GM.renderChronicle([roomReport], { names, outcome: 'CANCELLED', match_id: 'x' });
-  assert.ok(GM.CHRONICLE_TEMPLATES.outcome_cancelled.some((t) => cancel.includes(t.replace('{boss}', 'Архитектор Сбоев'))));
+  assert.ok(GM.CHRONICLE_TEMPLATES.outcome_cancelled.some((t) => cancel.includes(t.replace('{boss}', 'Король-лич'))));
 });
 
 test('sat_out из отчёта движка считается пропуском хода', () => {

@@ -25,20 +25,20 @@ export function formatDeadline(at, tzOffsetMin = 180) {
  */
 export function renderBoardHtml(vm, opts = {}) {
   const L = [];
-  L.push(`<b>${esc(vm.header.title)}</b> · ${esc(vm.header.badge)}`);
-  if (vm.deadline) {
-    const tail = vm.deadline.soft ? ' или когда все походят' : '';
-    L.push(`⏳ ${formatDeadline(vm.deadline.at, opts.tzOffsetMin)}${tail}`);
+  // Сначала итог прошлой фазы, потом сцена (атмосфера курсивом), системная строка в самом низу
+  if (vm.last && vm.phase !== 'LOBBY') {
+    const roast = vm.roast ? `\n🎙 <i>${esc(vm.roast)}</i>` : '';
+    L.push(`<blockquote expandable><b>📜 ${esc(vm.last.title)}</b>\n${vm.last.lines.map(esc).join('\n')}${roast}</blockquote>`);
   }
-  if (vm.scene) {
-    L.push('');
-    L.push(esc(vm.scene.text));
-    if (vm.scene.modifier.id !== 'MOD_NONE') L.push(`🌀 <i>${esc(vm.scene.modifier.label)}: ${esc(vm.scene.modifier.desc)}</i>`);
+  L.push(`<b>${esc(vm.header.title)}</b>`);
+  if (vm.scene && vm.phase !== 'SUMMARY') {
+    L.push(`<i>${esc(vm.scene.text)}</i>`);
+    if (vm.scene.modifier.id !== 'MOD_NONE') L.push(`${vm.scene.modifier.icon ?? '🌀'} <b>${esc(vm.scene.modifier.label)}</b>: ${esc(vm.scene.modifier.desc)}`);
   }
   if (vm.boss) {
     L.push('');
-    L.push(`👹 <b>${esc(vm.boss.name)}</b> ${bar(vm.boss.pct)} ${vm.boss.hp}/${vm.boss.maxHp}${vm.boss.enraged ? ' 🔥' : ''}`);
-    if (vm.boss.intent) L.push(`Готовит «${esc(vm.boss.intent.label)}»: ${esc(vm.boss.intent.hint)}. Контр: <b>${esc(vm.boss.intent.counterLabel)}</b>`);
+    L.push(`💀 <b>${esc(vm.boss.name)}</b> ${bar(vm.boss.pct)} ${vm.boss.hp}/${vm.boss.maxHp}${vm.boss.enraged ? ' 🔥' : ''}`);
+    if (vm.boss.intent) L.push(`Готовит «${esc(vm.boss.intent.label)}»: ${esc(vm.boss.intent.hint)}. Лучший ответ: <b>${esc(vm.boss.intent.counterLabel)}</b>`);
   }
   L.push('');
   if (!vm.party.length) L.push('<i>Отряд пуст. Выбери класс, чтобы вступить.</i>');
@@ -57,11 +57,6 @@ export function renderBoardHtml(vm, opts = {}) {
     if (vm.buffs.bossHpPct) b.push(`HP босса +${vm.buffs.bossHpPct}%`);
     L.push(`🎒 ${b.join(', ')}`);
   }
-  if (vm.last && vm.phase !== 'LOBBY') {
-    L.push('');
-    L.push(`<blockquote expandable><b>${esc(vm.last.title)}</b>\n${vm.last.lines.map(esc).join('\n')}</blockquote>`);
-  }
-  if (vm.roast) L.push(`🎙 <i>${esc(vm.roast)}</i>`);
   if (vm.summary) {
     L.push('');
     const s = vm.summary;
@@ -72,6 +67,9 @@ export function renderBoardHtml(vm, opts = {}) {
       L.push(`${i === 0 ? '⭐' : `${i + 1}.`} ${p ? p.emoji : ''} ${esc(r.name)}: ${r.boss_dmg} по боссу, ${r.dmg} всего, ${r.healed} лечения`);
     });
   }
+  const sys = [esc(vm.header.badge)];
+  if (vm.deadline) sys.push(`⏳ ${formatDeadline(vm.deadline.at, opts.tzOffsetMin)}${vm.deadline.soft ? ' или когда сходят все' : ''}`);
+  L.push('', `<i>${sys.join(' · ')}</i>`);
   return {
     text: L.join('\n'),
     parse_mode: 'HTML',

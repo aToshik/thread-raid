@@ -62,16 +62,16 @@ const LIMITS = {
 
 /** Архетипы (FR-01). Пассивки реализованы в combat.js. */
 const ARCHETYPES = {
-  GUARD: { code: 'G', label: 'Страж', emoji: '🛡', hp: 150, atk: 16, def: 10, passive: 'Агр: враги бьют Стража в 60% случаев' },
-  BLADE: { code: 'B', label: 'Клинок', emoji: '🗡', hp: 100, atk: 27, def: 5, passive: 'Крит 20% ×1.8' },
-  SPARK: { code: 'S', label: 'Искра', emoji: '✨', hp: 90, atk: 15, def: 4, passive: 'Каждый тик лечит самого раненого союзника' },
+  GUARD: { code: 'G', label: 'Воин', emoji: '⚔️', hp: 150, atk: 16, def: 10, passive: 'Провокация: враги бьют Воина в 60% случаев', desc: 'танк в тяжёлой броне, принимает удары на себя' },
+  BLADE: { code: 'B', label: 'Разбойник', emoji: '🗡', hp: 100, atk: 27, def: 5, passive: 'Удар в спину: 20% шанс крита ×1.8', desc: 'мастер урона, бьёт больнее всех, но хрупкий' },
+  SPARK: { code: 'S', label: 'Клирик', emoji: '✨', hp: 90, atk: 15, def: 4, passive: 'Молитва: каждый ход лечит самого раненого союзника', desc: 'лекарь, держит отряд на ногах' },
 };
 
 /** Тактические пресеты (FR-02). atk/def — множители. */
 const PRESETS = {
-  AGGRO: { code: 'A', label: 'Натиск', emoji: '⚔️', atk: 1.25, def: 0.85, hint: '+25% урона, −15% защиты' },
-  DEFEND: { code: 'D', label: 'Оборона', emoji: '🛡', atk: 0.85, def: 1.3, hint: '+30% защиты, самолечение при HP < 40%' },
-  FOCUS: { code: 'F', label: 'Фокус', emoji: '🎯', atk: 1.35, def: 1.0, hint: '+35% урона по самой слабой цели' },
+  AGGRO: { code: 'A', label: 'Ярость', emoji: '🔥', atk: 1.25, def: 0.85, hint: '+25% урона, −15% защиты', desc: 'бить изо всех сил, забыв про защиту' },
+  DEFEND: { code: 'D', label: 'Защита', emoji: '🛡', atk: 0.85, def: 1.3, hint: '+30% защиты, самолечение при HP < 40%', desc: 'закрыться щитом и пережить удар' },
+  FOCUS: { code: 'F', label: 'Прицел', emoji: '🎯', atk: 1.35, def: 1.0, hint: '+35% урона по самой слабой цели', desc: 'добивать раненых и искать брешь в броне' },
 };
 const DEFAULT_PRESET = { GUARD: 'DEFEND', BLADE: 'AGGRO', SPARK: 'FOCUS' };
 
@@ -83,11 +83,11 @@ const DEFAULT_PRESET = { GUARD: 'DEFEND', BLADE: 'AGGRO', SPARK: 'FOCUS' };
 
 /** Белый список модификаторов AI GM (AI_GM_SPEC §2). */
 const MODIFIERS = {
-  MOD_NONE: { label: 'Тихо', desc: 'Без особых условий', effects: {} },
-  MOD_ACID_MIST: { label: 'Кислотный туман', desc: 'Все теряют 8% HP в начале боя, лечение +20%', effects: { hp_pct_on_start: -0.08, heal_mult: 1.2 } },
-  MOD_OVERCHARGE: { label: 'Перегрузка', desc: 'Клинок и Искра: урон +20%, защита −15%', effects: { dmg_mult: { BLADE: 1.2, SPARK: 1.2 }, def_mult: { BLADE: 0.85, SPARK: 0.85 } } },
-  MOD_IRON_WALL: { label: 'Железная стена', desc: 'Защита Стража +30%', effects: { def_mult: { GUARD: 1.3 } } },
-  MOD_BOSS_RAGE: { label: 'Ярость', desc: 'Враги бьют на 25% сильнее, но получают на 15% больше', effects: { boss_dmg_mult: 1.25, boss_taken_mult: 1.15 } },
+  MOD_NONE: { icon: '🌫', label: 'Затишье', desc: 'Без особых условий', effects: {} },
+  MOD_ACID_MIST: { icon: '☠️', label: 'Ядовитые испарения', desc: 'Все теряют 8% HP в начале боя, лечение +20%', effects: { hp_pct_on_start: -0.08, heal_mult: 1.2 } },
+  MOD_OVERCHARGE: { icon: '🔥', label: 'Боевой транс', desc: 'Разбойник и Клирик: урон +20%, защита −15%', effects: { dmg_mult: { BLADE: 1.2, SPARK: 1.2 }, def_mult: { BLADE: 0.85, SPARK: 0.85 } } },
+  MOD_IRON_WALL: { icon: '✝️', label: 'Освящённая земля', desc: 'Защита Воина +30%', effects: { def_mult: { GUARD: 1.3 } } },
+  MOD_BOSS_RAGE: { icon: '🌑', label: 'Кровавая луна', desc: 'Враги бьют на 25% сильнее, но получают на 15% больше', effects: { boss_dmg_mult: 1.25, boss_taken_mult: 1.15 } },
 };
 
 /**
@@ -96,18 +96,18 @@ const MODIFIERS = {
  * reward_boss_dmg (бонус к урону по боссу при победе в комнате).
  */
 const CHOICES = {
-  RUSH: { label: 'Прорваться напролом', hint: '+20% урона, враги бьют первыми', effects: { dmg_mult: { ALL: 1.2 }, first_strike: true, reward_boss_dmg: 0.05 } },
-  SNEAK: { label: 'Зайти с тыла', hint: 'Враги −25% HP, без трофея', effects: { enemy_hp_mult: 0.75, reward_boss_dmg: 0 } },
-  LOOT: { label: 'Вскрыть сундук', hint: 'Трофей +15% по боссу, но по вам +15%', effects: { boss_dmg_mult: 1.15, reward_boss_dmg: 0.15 } },
-  SAFE: { label: 'Держать строй', hint: 'По вам −20% урона', effects: { boss_dmg_mult: 0.8, reward_boss_dmg: 0.05 } },
+  RUSH: { label: 'Ворваться с боем', hint: '+20% урона, но враги бьют первыми', effects: { dmg_mult: { ALL: 1.2 }, first_strike: true, reward_boss_dmg: 0.05 } },
+  SNEAK: { label: 'Тайный ход', hint: 'Враги −25% HP, но без трофея', effects: { enemy_hp_mult: 0.75, reward_boss_dmg: 0 } },
+  LOOT: { label: 'Вскрыть сундук', hint: 'Трофей +15% урона по боссу, но по вам +15%', effects: { boss_dmg_mult: 1.15, reward_boss_dmg: 0.15 } },
+  SAFE: { label: 'Сомкнуть щиты', hint: 'По вам −20% урона', effects: { boss_dmg_mult: 0.8, reward_boss_dmg: 0.05 } },
 };
 
 /** Базовые статы врагов на одного игрока; комната k усиливает их на roomScale^(k-1). */
 const ENEMIES = {
-  RAT: { name: 'Кабельная крыса', hp: 60, atk: 15, def: 3 },
-  DRONE: { name: 'Дрон-сборщик', hp: 55, atk: 17, def: 5 },
-  GOLEM: { name: 'Ржавый голем', hp: 80, atk: 13, def: 8 },
-  WISP: { name: 'Глитч-огонёк', hp: 48, atk: 19, def: 2 },
+  RAT: { name: 'Гоблин-налётчик', hp: 60, atk: 15, def: 3 },
+  DRONE: { name: 'Скелет-лучник', hp: 55, atk: 17, def: 5 },
+  GOLEM: { name: 'Каменный голем', hp: 80, atk: 13, def: 8 },
+  WISP: { name: 'Блуждающий огонёк', hp: 48, atk: 19, def: 2 },
 };
 const ROOM_SCALE = 1.15;
 
@@ -121,25 +121,26 @@ const ROOM_RULES = {
 
 /** Фоллбэк-пул сцен (ROADMAP этап 4). GM может переписать тексты через GM_SCENE. */
 const SCENES = [
-  { id: 'R01', artTag: 'sewer', enemy: 'RAT', modifier: 'MOD_ACID_MIST', choices: ['RUSH', 'SAFE'], title: 'Кислотные шлюзы', text: 'Воздух разъедает броню, а из труб лезут крысы, сгрызшие оптоволокно.' },
-  { id: 'R02', artTag: 'server', enemy: 'DRONE', modifier: 'MOD_OVERCHARGE', choices: ['LOOT', 'SNEAK'], title: 'Серверная', text: 'Стойки гудят от перегрева. В углу мигает сундук с патчем.' },
-  { id: 'R03', artTag: 'foundry', enemy: 'GOLEM', modifier: 'MOD_IRON_WALL', choices: ['RUSH', 'SNEAK'], title: 'Литейный цех', text: 'Голем дремлет над ковшом. Пол горячий, но обходной мостик скрипит.' },
-  { id: 'R04', artTag: 'void', enemy: 'WISP', modifier: 'MOD_BOSS_RAGE', choices: ['SAFE', 'LOOT'], title: 'Зал ошибок', text: 'Огоньки складываются в стектрейс и злятся на всех, кто его читает.' },
-  { id: 'R05', artTag: 'archive', enemy: 'DRONE', modifier: 'MOD_NONE', choices: ['LOOT', 'SAFE'], title: 'Архив логов', text: 'Тут хранят все ваши ошибки. Дроны охраняют их как сокровище.' },
-  { id: 'R06', artTag: 'bridge', enemy: 'RAT', modifier: 'MOD_OVERCHARGE', choices: ['RUSH', 'LOOT'], title: 'Мост из кабелей', text: 'Мост искрит. Крысы считают его своим и требуют пошлину.' },
-  { id: 'R07', artTag: 'foundry', enemy: 'GOLEM', modifier: 'MOD_ACID_MIST', choices: ['SAFE', 'SNEAK'], title: 'Ржавая галерея', text: 'Кислотная капель точит голема и вас заодно.' },
+  { id: 'R01', artTag: 'crypt', enemy: 'RAT', modifier: 'MOD_ACID_MIST', choices: ['RUSH', 'SAFE'], title: 'Затопленный склеп', text: 'Из канав поднимается ядовитый пар, а гоблины уже делят ваши кошельки.' },
+  { id: 'R02', artTag: 'armory', enemy: 'DRONE', modifier: 'MOD_OVERCHARGE', choices: ['LOOT', 'SNEAK'], title: 'Оружейная мёртвых', text: 'Скелеты-лучники стерегут ржавые стойки. В углу поблёскивает окованный сундук.' },
+  { id: 'R03', artTag: 'gate', enemy: 'GOLEM', modifier: 'MOD_IRON_WALL', choices: ['RUSH', 'SNEAK'], title: 'Зал стражей', text: 'Каменный голем дремлет у ворот. Сбоку осыпается узкий тайный лаз.' },
+  { id: 'R04', artTag: 'swamp', enemy: 'WISP', modifier: 'MOD_BOSS_RAGE', choices: ['SAFE', 'LOOT'], title: 'Болото огоньков', text: 'Огоньки манят в трясину и злятся, когда за ними не идут. Луна над болотом багровеет.' },
+  { id: 'R05', artTag: 'library', enemy: 'DRONE', modifier: 'MOD_NONE', choices: ['LOOT', 'SAFE'], title: 'Библиотека лича', text: 'Полки ломятся от запретных книг. Скелеты охраняют их, не умея читать.' },
+  { id: 'R06', artTag: 'bridge', enemy: 'RAT', modifier: 'MOD_OVERCHARGE', choices: ['RUSH', 'LOOT'], title: 'Подвесной мост', text: 'Мост скрипит над пропастью. Гоблины требуют пошлину и не принимают торг.' },
+  { id: 'R07', artTag: 'mine', enemy: 'GOLEM', modifier: 'MOD_ACID_MIST', choices: ['SAFE', 'SNEAK'], title: 'Ядовитые копи', text: 'С потолка капает яд и точит камень голема. И ваши доспехи заодно.' },
 ];
 
 /** Намерения босса: телеграфируются заранее, правильный пресет — контр (+20% урона, −20% входящего). */
 const BOSS_INTENTS = {
-  SMASH: { label: 'Сокрушение', hint: 'Бьёт на 40% сильнее', counter: 'DEFEND', text: 'Архитектор заносит кулак размером с серверную стойку.' },
-  BULWARK: { label: 'Панцирь', hint: 'Защита +8', counter: 'FOCUS', text: 'Броня босса смыкается в монолит, ищите щель.' },
-  CHANNEL: { label: 'Перезагрузка', hint: 'Лечится на 8%, если не сбить 15% HP', counter: 'AGGRO', text: 'По корпусу бегут логи загрузки. Сбейте её, пока не поздно.' },
+  SMASH: { label: 'Могильный удар', hint: 'бьёт на 40% сильнее', counter: 'DEFEND', text: 'Король-лич заносит посох, и земля под отрядом трескается.' },
+  BULWARK: { label: 'Костяной щит', hint: 'защита +8', counter: 'FOCUS', text: 'Вокруг лича смыкаются кости. Ищите брешь в броне.' },
+  CHANNEL: { label: 'Тёмный ритуал', hint: 'лечится на 8%, если не снести 15% HP', counter: 'AGGRO', text: 'Лич шепчет заклинание, и его раны затягиваются. Прервите ритуал!' },
 };
 const COUNTER_BONUS = { out: 1.2, in: 0.8 };
 
 const BOSS = {
-  name: 'Архитектор Сбоев',
+  name: 'Король-лич',
+  emoji: '💀',
   /** HP босса по размеру отряда (индекс = число игроков), подобрано tools/balance.js */
   hpByParty: [0, 230, 500, 690, 980],
   atkBase: 22,
@@ -153,13 +154,13 @@ const BOSS = {
 
 /** Фоллбэк-комментарии GM. {name} подставляет код, модель ников не видит. */
 const ROASTS = {
-  aggroLowHp: '{name} выбрал Натиск на {hp}% HP. Смело. Больно.',
+  aggroLowHp: '{name} в Ярости на {hp}% HP. Смело. Больно.',
   topDamage: '{name} сегодня главный аргумент отряда: {dmg} урона.',
-  topHeal: '{name} вылечил {heal} HP. Остальные, скажите спасибо.',
-  wipe: 'Отряд лёг целиком. Хроника запомнит это как «тактическое отступление».',
+  topHeal: '{name} лечит отряд на {heal} HP. Остальные, скажите спасибо.',
+  wipe: 'Отряд лёг целиком. Летописец запишет это как «тактическое отступление».',
   noVotes: 'Никто не проголосовал, так что решила судьба. Судьба тоже не в восторге.',
-  bossCounter: 'Босс готовил {intent}, а вы ответили правильно. Подозрительно умно.',
-  generic: 'Выжили. Это уже больше, чем обещал брифинг.',
+  bossCounter: 'Лич готовил {intent}, а вы ответили правильно. Подозрительно умно.',
+  generic: 'Выжили. Это уже больше, чем обещал трактирщик.',
 };
 
 // ---- src/combat.js
@@ -869,7 +870,7 @@ function lastResultView(s) {
     const bits = [`${f.dmg_dealt} урона`];
     if (f.healed) bits.push(`${f.healed} лечения`);
     if (f.countered) bits.push('контр!');
-    if (f.downed) bits.push('упал');
+    if (f.downed) bits.push('без сил');
     lines.push(`${ARCHETYPES[f.archetype].emoji} ${name(f.user_id)}: ${bits.join(', ')}`);
   }
   const title = r.phase === 'ROOM'
@@ -895,13 +896,13 @@ function buildBoardViewModel(s) {
       ? { acted: s.players.filter((p) => p.acted).length, total: s.players.length, waitingFor: s.players.filter((p) => !p.acted).map((p) => p.name) }
       : null,
     scene: showScene
-      ? { title: sc.title, text: sc.text, artTag: sc.artTag, source: sc.source, modifier: { id: sc.modifier, label: MODIFIERS[sc.modifier].label, desc: MODIFIERS[sc.modifier].desc } }
+      ? { title: sc.title, text: sc.text, artTag: sc.artTag, source: sc.source, modifier: { id: sc.modifier, icon: MODIFIERS[sc.modifier].icon, label: MODIFIERS[sc.modifier].label, desc: MODIFIERS[sc.modifier].desc } }
       : null,
     boss: s.boss
       ? (() => {
         const it = s.boss.intent ? BOSS_INTENTS[s.boss.intent] : null;
         return {
-          name: s.boss.name, hp: s.boss.hp, maxHp: s.boss.maxHp, pct: pct(s.boss.hp, s.boss.maxHp), enraged: s.boss.enraged,
+          name: s.boss.name, emoji: '💀', hp: s.boss.hp, maxHp: s.boss.maxHp, pct: pct(s.boss.hp, s.boss.maxHp), enraged: s.boss.enraged,
           intent: it && s.phase === 'BOSS' ? { id: s.boss.intent, label: it.label, hint: it.hint, counter: it.counter, counterLabel: PRESETS[it.counter].label } : null,
         };
       })()
@@ -928,7 +929,7 @@ function boardButtons(s) {
   switch (s.phase) {
     case 'LOBBY': {
       const rows = [Object.entries(ARCHETYPES).map(([, a]) => b(`${a.emoji} ${a.label}`, 'J', a.code))];
-      rows.push([b('⚙️ Мой пресет', 'M'), b('▶️ Старт', 'S')]);
+      rows.push([b('⚙️ Мой герой', 'M'), b('▶️ Старт', 'S')]);
       return rows;
     }
     case 'ROOM': {
@@ -937,13 +938,13 @@ function boardButtons(s) {
         const n = s.players.filter((p) => p.vote === key).length;
         return [b(`${key}: ${c.label}${n ? ` · ${n}` : ''}`, 'V', key)];
       });
-      rows.push([b('⚙️ Мой пресет', 'M'), b('👥 Отряд', 'T')]);
+      rows.push([b('⚙️ Мой герой', 'M'), b('👥 Отряд', 'T')]);
       return rows;
     }
     case 'BOSS':
       return [
         Object.values(PRESETS).map((p) => b(`${p.emoji} ${p.label}`, 'P', p.code)),
-        [b('✅ Оставить пресет', 'R'), b('👥 Отряд', 'T')],
+        [b('✅ Оставить стойку', 'R'), b('👥 Отряд', 'T')],
       ];
     default:
       return [];
@@ -960,23 +961,28 @@ function buildPersonalViewModel(s, userId) {
   if (!me) {
     return {
       joined: false,
-      lines: [canJoin ? 'Ты ещё не в отряде. Выбери класс:' : 'Отряд уже в бою, следи за доской.'],
+      lines: canJoin
+        ? ['Ты ещё не в отряде. Выбери класс:', ...Object.values(ARCHETYPES).map((x) => `${x.emoji} ${x.label}: ${x.desc}`)]
+        : ['Отряд уже в бою, следи за доской.'],
       buttons: canJoin ? [Object.values(ARCHETYPES).map((a) => b(`${a.emoji} ${a.label}`, 'J', a.code))] : [],
     };
   }
   const a = ARCHETYPES[me.arch];
+  const cur = PRESETS[me.preset];
   const lines = [
     `${a.emoji} ${a.label} · ${me.hp}/${me.maxHp} HP`,
-    `Пассивка: ${a.passive}`,
-    `Пресет: ${PRESETS[me.preset].emoji} ${PRESETS[me.preset].label} (${PRESETS[me.preset].hint})`,
+    `Роль: ${a.desc}. ${a.passive}.`,
+    '',
+    `Стойка сейчас: ${cur.emoji} ${cur.label}`,
+    ...Object.values(PRESETS).map((p) => `${p.emoji} ${p.label}: ${p.desc} (${p.hint})`),
   ];
   if (s.phase === 'BOSS' && s.boss?.intent) {
     const it = BOSS_INTENTS[s.boss.intent];
-    lines.push(`Босс готовит «${it.label}». Контр: ${PRESETS[it.counter].label}`);
+    lines.push('', `💀 Лич готовит «${it.label}». Лучший ответ: ${PRESETS[it.counter].emoji} ${PRESETS[it.counter].label}`);
   }
   const buttons = [];
   if (s.phase !== 'SUMMARY') {
-    buttons.push(Object.values(PRESETS).map((p) => b(`${p.code === PRESETS[me.preset].code ? '● ' : ''}${p.emoji} ${p.label}`, 'P', p.code)));
+    buttons.push(Object.values(PRESETS).map((p) => b(`${p.code === cur.code ? '● ' : ''}${p.emoji} ${p.label}`, 'P', p.code)));
   }
   if (s.phase === 'LOBBY') {
     buttons.push(Object.values(ARCHETYPES).map((x) => b(`${x.code === a.code ? '● ' : ''}${x.emoji} ${x.label}`, 'J', x.code)));
@@ -1045,20 +1051,20 @@ function formatDeadline(at, tzOffsetMin = 180) {
  */
 function renderBoardHtml(vm, opts = {}) {
   const L = [];
-  L.push(`<b>${esc(vm.header.title)}</b> · ${esc(vm.header.badge)}`);
-  if (vm.deadline) {
-    const tail = vm.deadline.soft ? ' или когда все походят' : '';
-    L.push(`⏳ ${formatDeadline(vm.deadline.at, opts.tzOffsetMin)}${tail}`);
+  // Сначала итог прошлой фазы, потом сцена (атмосфера курсивом), системная строка в самом низу
+  if (vm.last && vm.phase !== 'LOBBY') {
+    const roast = vm.roast ? `\n🎙 <i>${esc(vm.roast)}</i>` : '';
+    L.push(`<blockquote expandable><b>📜 ${esc(vm.last.title)}</b>\n${vm.last.lines.map(esc).join('\n')}${roast}</blockquote>`);
   }
-  if (vm.scene) {
-    L.push('');
-    L.push(esc(vm.scene.text));
-    if (vm.scene.modifier.id !== 'MOD_NONE') L.push(`🌀 <i>${esc(vm.scene.modifier.label)}: ${esc(vm.scene.modifier.desc)}</i>`);
+  L.push(`<b>${esc(vm.header.title)}</b>`);
+  if (vm.scene && vm.phase !== 'SUMMARY') {
+    L.push(`<i>${esc(vm.scene.text)}</i>`);
+    if (vm.scene.modifier.id !== 'MOD_NONE') L.push(`${vm.scene.modifier.icon ?? '🌀'} <b>${esc(vm.scene.modifier.label)}</b>: ${esc(vm.scene.modifier.desc)}`);
   }
   if (vm.boss) {
     L.push('');
-    L.push(`👹 <b>${esc(vm.boss.name)}</b> ${bar(vm.boss.pct)} ${vm.boss.hp}/${vm.boss.maxHp}${vm.boss.enraged ? ' 🔥' : ''}`);
-    if (vm.boss.intent) L.push(`Готовит «${esc(vm.boss.intent.label)}»: ${esc(vm.boss.intent.hint)}. Контр: <b>${esc(vm.boss.intent.counterLabel)}</b>`);
+    L.push(`💀 <b>${esc(vm.boss.name)}</b> ${bar(vm.boss.pct)} ${vm.boss.hp}/${vm.boss.maxHp}${vm.boss.enraged ? ' 🔥' : ''}`);
+    if (vm.boss.intent) L.push(`Готовит «${esc(vm.boss.intent.label)}»: ${esc(vm.boss.intent.hint)}. Лучший ответ: <b>${esc(vm.boss.intent.counterLabel)}</b>`);
   }
   L.push('');
   if (!vm.party.length) L.push('<i>Отряд пуст. Выбери класс, чтобы вступить.</i>');
@@ -1077,11 +1083,6 @@ function renderBoardHtml(vm, opts = {}) {
     if (vm.buffs.bossHpPct) b.push(`HP босса +${vm.buffs.bossHpPct}%`);
     L.push(`🎒 ${b.join(', ')}`);
   }
-  if (vm.last && vm.phase !== 'LOBBY') {
-    L.push('');
-    L.push(`<blockquote expandable><b>${esc(vm.last.title)}</b>\n${vm.last.lines.map(esc).join('\n')}</blockquote>`);
-  }
-  if (vm.roast) L.push(`🎙 <i>${esc(vm.roast)}</i>`);
   if (vm.summary) {
     L.push('');
     const s = vm.summary;
@@ -1092,6 +1093,9 @@ function renderBoardHtml(vm, opts = {}) {
       L.push(`${i === 0 ? '⭐' : `${i + 1}.`} ${p ? p.emoji : ''} ${esc(r.name)}: ${r.boss_dmg} по боссу, ${r.dmg} всего, ${r.healed} лечения`);
     });
   }
+  const sys = [esc(vm.header.badge)];
+  if (vm.deadline) sys.push(`⏳ ${formatDeadline(vm.deadline.at, opts.tzOffsetMin)}${vm.deadline.soft ? ' или когда сходят все' : ''}`);
+  L.push('', `<i>${sys.join(' · ')}</i>`);
   return {
     text: L.join('\n'),
     parse_mode: 'HTML',

@@ -45,7 +45,7 @@ function lastResultView(s) {
     const bits = [`${f.dmg_dealt} урона`];
     if (f.healed) bits.push(`${f.healed} лечения`);
     if (f.countered) bits.push('контр!');
-    if (f.downed) bits.push('упал');
+    if (f.downed) bits.push('без сил');
     lines.push(`${ARCHETYPES[f.archetype].emoji} ${name(f.user_id)}: ${bits.join(', ')}`);
   }
   const title = r.phase === 'ROOM'
@@ -71,13 +71,13 @@ export function buildBoardViewModel(s) {
       ? { acted: s.players.filter((p) => p.acted).length, total: s.players.length, waitingFor: s.players.filter((p) => !p.acted).map((p) => p.name) }
       : null,
     scene: showScene
-      ? { title: sc.title, text: sc.text, artTag: sc.artTag, source: sc.source, modifier: { id: sc.modifier, label: MODIFIERS[sc.modifier].label, desc: MODIFIERS[sc.modifier].desc } }
+      ? { title: sc.title, text: sc.text, artTag: sc.artTag, source: sc.source, modifier: { id: sc.modifier, icon: MODIFIERS[sc.modifier].icon, label: MODIFIERS[sc.modifier].label, desc: MODIFIERS[sc.modifier].desc } }
       : null,
     boss: s.boss
       ? (() => {
         const it = s.boss.intent ? BOSS_INTENTS[s.boss.intent] : null;
         return {
-          name: s.boss.name, hp: s.boss.hp, maxHp: s.boss.maxHp, pct: pct(s.boss.hp, s.boss.maxHp), enraged: s.boss.enraged,
+          name: s.boss.name, emoji: '💀', hp: s.boss.hp, maxHp: s.boss.maxHp, pct: pct(s.boss.hp, s.boss.maxHp), enraged: s.boss.enraged,
           intent: it && s.phase === 'BOSS' ? { id: s.boss.intent, label: it.label, hint: it.hint, counter: it.counter, counterLabel: PRESETS[it.counter].label } : null,
         };
       })()
@@ -104,7 +104,7 @@ function boardButtons(s) {
   switch (s.phase) {
     case 'LOBBY': {
       const rows = [Object.entries(ARCHETYPES).map(([, a]) => b(`${a.emoji} ${a.label}`, 'J', a.code))];
-      rows.push([b('⚙️ Мой пресет', 'M'), b('▶️ Старт', 'S')]);
+      rows.push([b('⚙️ Мой герой', 'M'), b('▶️ Старт', 'S')]);
       return rows;
     }
     case 'ROOM': {
@@ -113,13 +113,13 @@ function boardButtons(s) {
         const n = s.players.filter((p) => p.vote === key).length;
         return [b(`${key}: ${c.label}${n ? ` · ${n}` : ''}`, 'V', key)];
       });
-      rows.push([b('⚙️ Мой пресет', 'M'), b('👥 Отряд', 'T')]);
+      rows.push([b('⚙️ Мой герой', 'M'), b('👥 Отряд', 'T')]);
       return rows;
     }
     case 'BOSS':
       return [
         Object.values(PRESETS).map((p) => b(`${p.emoji} ${p.label}`, 'P', p.code)),
-        [b('✅ Оставить пресет', 'R'), b('👥 Отряд', 'T')],
+        [b('✅ Оставить стойку', 'R'), b('👥 Отряд', 'T')],
       ];
     default:
       return [];
@@ -136,23 +136,28 @@ export function buildPersonalViewModel(s, userId) {
   if (!me) {
     return {
       joined: false,
-      lines: [canJoin ? 'Ты ещё не в отряде. Выбери класс:' : 'Отряд уже в бою, следи за доской.'],
+      lines: canJoin
+        ? ['Ты ещё не в отряде. Выбери класс:', ...Object.values(ARCHETYPES).map((x) => `${x.emoji} ${x.label}: ${x.desc}`)]
+        : ['Отряд уже в бою, следи за доской.'],
       buttons: canJoin ? [Object.values(ARCHETYPES).map((a) => b(`${a.emoji} ${a.label}`, 'J', a.code))] : [],
     };
   }
   const a = ARCHETYPES[me.arch];
+  const cur = PRESETS[me.preset];
   const lines = [
     `${a.emoji} ${a.label} · ${me.hp}/${me.maxHp} HP`,
-    `Пассивка: ${a.passive}`,
-    `Пресет: ${PRESETS[me.preset].emoji} ${PRESETS[me.preset].label} (${PRESETS[me.preset].hint})`,
+    `Роль: ${a.desc}. ${a.passive}.`,
+    '',
+    `Стойка сейчас: ${cur.emoji} ${cur.label}`,
+    ...Object.values(PRESETS).map((p) => `${p.emoji} ${p.label}: ${p.desc} (${p.hint})`),
   ];
   if (s.phase === 'BOSS' && s.boss?.intent) {
     const it = BOSS_INTENTS[s.boss.intent];
-    lines.push(`Босс готовит «${it.label}». Контр: ${PRESETS[it.counter].label}`);
+    lines.push('', `💀 Лич готовит «${it.label}». Лучший ответ: ${PRESETS[it.counter].emoji} ${PRESETS[it.counter].label}`);
   }
   const buttons = [];
   if (s.phase !== 'SUMMARY') {
-    buttons.push(Object.values(PRESETS).map((p) => b(`${p.code === PRESETS[me.preset].code ? '● ' : ''}${p.emoji} ${p.label}`, 'P', p.code)));
+    buttons.push(Object.values(PRESETS).map((p) => b(`${p.code === cur.code ? '● ' : ''}${p.emoji} ${p.label}`, 'P', p.code)));
   }
   if (s.phase === 'LOBBY') {
     buttons.push(Object.values(ARCHETYPES).map((x) => b(`${x.code === a.code ? '● ' : ''}${x.emoji} ${x.label}`, 'J', x.code)));

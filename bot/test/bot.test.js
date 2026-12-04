@@ -44,8 +44,8 @@ test('полный рейд вдвоём: виджет отклонён, дос�
   assert.ok(h.calls.some((c) => c.method === 'sendWidget'), 'сначала пробуем виджет');
   assert.equal((await h.row()).board.mode, 'rich');
 
-  await h.click(users[0], /Клинок/);
-  await h.click(users[1], /Страж/);
+  await h.click(users[0], /Разбойник/);
+  await h.click(users[1], /Воин/);
   // правки внутри фазы дебаунсятся: доску догоняет sweep
   h.advance(5000); await h.bot.sweep();
   assert.equal((await h.row()).state.players.length, 2);
@@ -64,7 +64,7 @@ test('полный рейд вдвоём: виджет отклонён, дос�
   assert.equal(r.state.phase, 'BOSS');
   // босс: один выбирает пресет, второй молчит, раунд закрывает дедлайн через sweep
   while ((await h.row()).state.phase === 'BOSS') {
-    await h.click(users[0], /Оборона/);
+    await h.click(users[0], /Защита/);
     h.advance(3 * 60e3 + 1000);
     await h.bot.sweep();
   }
@@ -73,7 +73,7 @@ test('полный рейд вдвоём: виджет отклонён, дос�
   assert.ok(['VICTORY', 'DEFEAT'].includes(r.state.outcome));
   const chronicle = h.calls.find((c) => c.method === 'sendMessage' && String(c.params.text).startsWith('📜'));
   assert.ok(chronicle, 'хроника отправлена');
-  assert.ok(h.calls.filter((c) => c.method === 'deleteMessage').length >= 6, 'старые доски удаляются при смене фазы');
+  assert.equal(h.calls.filter((c) => c.method === 'sendRichMessage').length, 1, 'доска одна на весь рейд, фазы правят её на месте');
 });
 
 test('кнопки отвечают нажавшему, ошибки движка уходят в answerCallbackQuery', async () => {
@@ -87,11 +87,11 @@ test('кнопки отвечают нажавшему, ошибки движк�
 test('личное меню уходит эфемерным сообщением, клик в нём правит его же', async () => {
   const h = harness({ fail: { sendWidget: 400 } });
   await h.msg(users[0], '/raid');
-  await h.click(users[0], /Искра/);
-  await h.click(users[0], /Мой пресет/);
+  await h.click(users[0], /Клирик/);
+  await h.click(users[0], /Мой герой/);
   const eph = h.calls.filter((c) => c.method === 'sendMessage' && c.params.ephemeral_message_parameters).pop();
   assert.equal(eph.params.ephemeral_message_parameters.receiver_user_id, users[0].id);
-  const presetBtn = eph.params.reply_markup.inline_keyboard[0].find((b) => /Натиск/.test(b.text));
+  const presetBtn = eph.params.reply_markup.inline_keyboard[0].find((b) => /Ярость/.test(b.text));
   await h.bot.handleUpdate({ update_id: 999, callback_query: { id: 'x', from: users[0], data: presetBtn.callback_data, message: { message_id: 0, ephemeral_message_id: 77, chat: { id: CHAT } } } });
   assert.equal((await h.row()).state.players[0].preset, 'AGGRO');
   const edit = h.calls.find((c) => c.method === 'editEphemeralMessageText');
@@ -116,10 +116,10 @@ test('429 на правке откладывает доску, sweep её дог
   const h = harness({ fail: { sendWidget: 400 } });
   await h.msg(users[0], '/raid');
   h.advance(5000);
-  await h.click(users[0], /Клинок/); // правка сразу (пауза прошла)
+  await h.click(users[0], /Разбойник/); // правка сразу (пауза прошла)
   const edits = () => h.calls.filter((c) => c.method === 'editMessageText').length;
   assert.equal(edits(), 1);
-  await h.click(users[1], /Страж/); // слишком рано: только помечаем
+  await h.click(users[1], /Воин/); // слишком рано: только помечаем
   assert.equal(edits(), 1);
   h.advance(4000);
   await h.bot.sweep();
@@ -136,7 +136,7 @@ test('если виджет принят, доска живёт в виджет�
   const data = `t1|${r0.state.short}|${r0.state.phaseSeq}|JB`;
   await h.bot.handleUpdate({ update_id: 1, widget_query: { id: 'w1', from: users[0], chat: { id: CHAT }, data } });
   const ans = h.calls.find((c) => c.method === 'answerWidgetQuery');
-  assert.match(ans.params.data, /Клинок/);
+  assert.match(ans.params.data, /Разбойник/);
   h.advance(5000); await h.bot.sweep();
   const ed = h.calls.find((c) => c.method === 'editMessageWidgetData');
   assert.ok(ed && JSON.parse(ed.params.chat_data).h.length === 1);
@@ -169,6 +169,75 @@ test('HTML виджета укладывается в лимиты Telegram и �
     new Function('window', 'document', 'setTimeout', 'clearTimeout', script)({ TelegramWidget: W }, doc, () => 0, () => {});
     assert.ok(app.innerHTML.includes('<h1>'), `фаза ${st.phase}`);
     if (st.phase === 'ROOM') assert.match(app.innerHTML, /data-c="VA"/);
-    if (st.phase === 'BOSS') assert.match(app.innerHTML, /Контр/);
+    if (st.phase === 'BOSS') assert.match(app.innerHTML, /Лучший ответ/);
   }
+});
+
+test('rich-доска: итог прошлой фазы сверху, системная строка в footer внизу, описания классов в лобби', async () => {
+  const { renderBoardRich } = await import('../core/render-rich.js');
+  let s = createMatch({ matchId: 'r', leaderId: '1', now: 0 });
+  const lobby = renderBoardRich(buildBoardViewModel(s));
+  assert.match(lobby, /танк в тяжёлой броне/);
+  s = reduce(s, { type: 'JOIN', userId: '1', name: 'Аня', arch: 'BLADE' }, 1).state;
+  s = reduce(s, { type: 'START', userId: '1' }, 2).state;
+  s = reduce(s, { type: 'VOTE', userId: '1', choice: 'A' }, 3).state; // комната 1 закрыта, открыта комната 2
+  const html = renderBoardRich(buildBoardViewModel(s));
+  const iLast = html.indexOf('📜'); const iScene = html.indexOf('<h3>'); const iFoot = html.indexOf('<footer>'); const iBtn = html.indexOf('<tg-button');
+  assert.ok(iLast >= 0 && iLast < iScene && iScene < iFoot && iFoot < iBtn, 'порядок: итог → сцена → системная строка → кнопки');
+  assert.match(html.slice(iFoot), /Комната 2 из 3 · ⏳/);
+  assert.ok(!html.slice(0, iFoot).includes('⏳'), 'дедлайн только в системной строке');
+});
+
+test('поток кликов втроём на Mac (deferBoard): ответ на клик первым, лимит чата не превышен, доска догоняет', async () => {
+  let t = Date.UTC(2026, 11, 4, 16, 50);
+  let msgId = 500;
+  const calls = [];
+  const chatCalls = []; // время вызовов, которые Telegram считает в лимит чата
+  let got429 = 0;
+  const api = async (method, params) => {
+    calls.push({ method, params, t });
+    if (method === 'sendWidget') return { ok: false, error_code: 400, description: 'INPUT_MEDIA_WIDGET_NOT_ALLOWED' };
+    if (!method.startsWith('answer')) {
+      const recent = chatCalls.filter((x) => t - x < 60e3);
+      if (recent.length >= 20) { got429++; return { ok: false, error_code: 429, description: 'Too Many Requests', parameters: { retry_after: 8 } }; }
+      chatCalls.push(t);
+    }
+    if (/^send/.test(method)) return { ok: true, result: { message_id: ++msgId } };
+    return { ok: true, result: true };
+  };
+  const store = createMemoryStore();
+  const bot = createBot({ api, store, now: () => t, config: { deferBoard: true } });
+  const trio = [{ id: 1, first_name: 'Аня' }, { id: 2, first_name: 'Борис' }, { id: 3, first_name: 'Вера' }];
+  let upd = 0;
+  const tick = async (ms = 1000) => { t += ms; await bot.sweep(); };
+  const press = async (from, cmd) => {
+    const row = await store.get(CHAT);
+    const before = calls.length;
+    await bot.handleUpdate({ update_id: ++upd, callback_query: { id: `q${upd}`, from, data: `t1|${row.state.short}|${row.state.phaseSeq}|${cmd}`, message: { message_id: 1, chat: { id: CHAT } } } });
+    const mine = calls.slice(before);
+    const firstChat = mine.findIndex((c) => !c.method.startsWith('answer') && !c.params.ephemeral_message_parameters);
+    const ans = mine.findIndex((c) => c.method === 'answerCallbackQuery');
+    assert.ok(ans >= 0 && (firstChat === -1 || ans < firstChat), `ответ на клик ${cmd} ушёл не первым: ${mine.map((c) => c.method).join(',')}`);
+  };
+  await bot.handleUpdate({ update_id: ++upd, message: { message_id: 1, from: trio[0], chat: { id: CHAT, type: 'supergroup' }, text: '/raid' } });
+  for (const [i, u] of trio.entries()) { await press(u, `J${'GBS'[i]}`); await press(u, 'M'); await press(u, 'PA'); await press(u, 'PD'); }
+  await press(trio[0], 'S');
+  let guard = 0;
+  while ((await store.get(CHAT)).state.phase !== 'SUMMARY' && guard++ < 200) {
+    const s = (await store.get(CHAT)).state;
+    for (const u of trio) {
+      await press(u, 'M');
+      if (s.phase === 'ROOM') await press(u, 'VA'); else await press(u, 'PF');
+      await tick(300);
+    }
+    await tick(2000);
+  }
+  for (let i = 0; i < 90; i++) await tick(1000); // дать доске и хронике дойти
+  const r = await store.get(CHAT);
+  assert.equal(r.state.phase, 'SUMMARY');
+  assert.equal(got429, 0, 'бот сам держится в лимите, Telegram не отвечает 429');
+  assert.equal(r.board.dirty, false, 'последняя доска отрисована');
+  assert.ok(calls.some((c) => c.method === 'sendMessage' && String(c.params.text).startsWith('📜')), 'хроника отправлена');
+  const sends = calls.filter((c) => c.method === 'sendRichMessage').length;
+  assert.equal(sends, 1, 'доска правится на месте');
 });

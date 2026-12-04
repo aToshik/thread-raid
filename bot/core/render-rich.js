@@ -1,55 +1,107 @@
 // Rich-доска (sendRichMessage / editMessageText с rich_message.html) из BoardViewModel движка.
-// Теги только из списка rich messages Bot API: h3, p, b, i, blockquote, hr, tg-button-row, tg-button.
-import { bar, formatDeadline } from '../../engine/src/index.js';
+// Три слоя сверху вниз:
+//   1. что было: итог прошлой фазы и подкол GM (свёрнутая цитата)
+//   2. что происходит: сцена (атмосфера курсивом в цитате), модификатор, босс, отряд, варианты
+//   3. что делать: системная строка в footer (фаза, дедлайн, кого ждём) и кнопки
+// Теги только из списка rich messages Bot API: h3, p, b, i, blockquote, hr, ul/li, table, footer, tg-button.
+import { bar, formatDeadline, content } from '../../engine/src/index.js';
 
 const esc = (t) => String(t ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const p = (html) => `<p>${html}</p>`;
 
+function heading(vm) {
+  if (vm.phase === 'LOBBY') return '⚔️ Сбор отряда';
+  if (vm.phase === 'ROOM') return `🚪 ${esc(vm.scene?.title ?? 'Комната')}`;
+  if (vm.phase === 'BOSS') return `💀 ${esc(vm.scene?.title ?? vm.boss?.name ?? 'Босс')}`;
+  const o = vm.summary?.outcome;
+  return o === 'VICTORY' ? `🏆 ${esc(vm.boss?.name ?? 'Босс')} повержен` : o === 'DEFEAT' ? `🪦 ${esc(vm.boss?.name ?? 'Босс')} устоял` : 'Рейд отменён';
+}
+
+function systemLine(vm, opts) {
+  const bits = [];
+  if (vm.phase === 'LOBBY') bits.push(`Мест ${vm.slots.used}/${vm.slots.max}`);
+  else if (vm.phase === 'ROOM') bits.push(`Комната ${vm.step} из ${content.LIMITS.rooms}`);
+  else if (vm.phase === 'BOSS') bits.push(`Босс, раунд ${vm.step} из ${content.LIMITS.bossRounds}`);
+  else bits.push('Рейд окончен');
+  if (vm.deadline) bits.push(`⏳ ${formatDeadline(vm.deadline.at, opts.tzOffsetMin)}${vm.deadline.soft ? ' или когда сходят все' : ''}`);
+  if (vm.progress?.waitingFor.length) bits.push(`ждём: ${vm.progress.waitingFor.map(esc).join(', ')}`);
+  if (vm.phase === 'LOBBY') bits.push('лидер жмёт «Старт»');
+  if (vm.phase === 'SUMMARY') bits.push('новый рейд: /raid');
+  return bits.join(' · ');
+}
+
+function partyTable(vm) {
+  if (!vm.party.length) return p('<i>Отряд пуст. Выбери класс кнопкой ниже, чтобы вступить.</i>');
+  const turn = !!vm.progress;
+  const head = `<tr><th>Герой</th><th>HP</th><th>Стойка</th>${turn ? '<th>Ход</th>' : ''}</tr>`;
+  const rows = vm.party.map((m) => `<tr><td>${m.emoji} ${m.isLeader ? '<b>' : ''}${esc(m.name)}${m.isLeader ? '</b> 👑' : ''}</td>`
+    + `<td>${m.downed ? '💤 0' : `${bar(m.pct, 5)} ${m.hp}`}</td><td>${m.presetEmoji} ${esc(m.presetLabel)}</td>`
+    + `${turn ? `<td>${m.acted ? '✅' : '⌛'}</td>` : ''}</tr>`);
+  return `<table compact>${head}${rows.join('')}</table>`;
+}
+
+/** Стойки как бафы: что даёт и чем платишь. */
+function stanceList() {
+  return `<ul>${Object.values(content.PRESETS).map((x) => `<li>${x.emoji} <b>${esc(x.label)}</b>: ${esc(x.hint)}</li>`).join('')}</ul>`;
+}
+
 /** @returns {string} html для rich_message */
 export function renderBoardRich(vm, opts = {}) {
   const out = [];
-  out.push(`<h3>${esc(vm.header.title)} · ${esc(vm.header.badge)}</h3>`);
-  if (vm.deadline) {
-    const tail = vm.deadline.soft ? ' или когда все походят' : '';
-    const waiting = vm.progress && vm.progress.waitingFor.length ? ` · ждём: ${esc(vm.progress.waitingFor.join(', '))}` : '';
-    out.push(p(`⏳ ${formatDeadline(vm.deadline.at, opts.tzOffsetMin)}${tail}${waiting}`));
+
+  // 1. Что было
+  if (vm.last && vm.phase !== 'LOBBY') {
+    const roast = vm.roast ? `<br/>🎙 <i>${esc(vm.roast)}</i>` : '';
+    out.push(`<blockquote expandable><b>📜 ${esc(vm.last.title)}</b><br/>${vm.last.lines.map(esc).join('<br/>')}${roast}</blockquote>`);
+    out.push('<hr/>');
   }
-  if (vm.scene) {
-    out.push(p(esc(vm.scene.text)));
-    if (vm.scene.modifier.id !== 'MOD_NONE') out.push(p(`🌀 <i>${esc(vm.scene.modifier.label)}: ${esc(vm.scene.modifier.desc)}</i>`));
+
+  // 2. Что происходит
+  out.push(`<h3>${heading(vm)}</h3>`);
+  if (vm.scene && vm.phase !== 'SUMMARY') {
+    out.push(`<blockquote><i>${esc(vm.scene.text)}</i></blockquote>`);
+    if (vm.scene.modifier.id !== 'MOD_NONE') out.push(p(`${vm.scene.modifier.icon ?? '🌀'} <b>${esc(vm.scene.modifier.label)}</b>: ${esc(vm.scene.modifier.desc)}`));
   }
-  if (vm.boss) {
-    out.push(p(`👹 <b>${esc(vm.boss.name)}</b> ${bar(vm.boss.pct)} ${vm.boss.hp}/${vm.boss.maxHp}${vm.boss.enraged ? ' 🔥 ярость' : ''}`));
-    if (vm.boss.intent) out.push(p(`Готовит «${esc(vm.boss.intent.label)}»: ${esc(vm.boss.intent.hint)}. Контр: <b>${esc(vm.boss.intent.counterLabel)}</b>`));
+  if (vm.phase === 'LOBBY') {
+    out.push(p('Кооперативный рейд на Короля-лича: три комнаты подземелья и бой с боссом. Выберите класс:'));
+    out.push(`<ul>${Object.values(content.ARCHETYPES).map((a) => `<li>${a.emoji} <b>${esc(a.label)}</b>: ${esc(a.desc)}</li>`).join('')}</ul>`);
   }
-  if (!vm.party.length) out.push(p('<i>Отряд пуст. Выбери класс кнопкой ниже, чтобы вступить.</i>'));
-  for (const m of vm.party) {
-    const mark = vm.progress ? (m.acted ? ' ✅' : ' ⌛') : '';
-    out.push(p(`${m.emoji} <b>${esc(m.name)}</b>${m.isLeader ? ' 👑' : ''} ${bar(m.pct, 8)} ${m.hp}/${m.maxHp} · ${m.presetEmoji} ${esc(m.presetLabel)}${mark}`));
+  if (vm.boss && vm.phase !== 'LOBBY') {
+    out.push(p(`${vm.boss.emoji ?? '💀'} <b>${esc(vm.boss.name)}</b> ${bar(vm.boss.pct)} ${vm.boss.hp}/${vm.boss.maxHp}${vm.boss.enraged ? ' 🔥 ярость' : ''}`));
+    if (vm.boss.intent) {
+      const counter = content.PRESETS[vm.boss.intent.counter];
+      out.push(p(`⚠️ Готовит <b>«${esc(vm.boss.intent.label)}»</b>: ${esc(vm.boss.intent.hint)}. Лучший ответ: <b>${counter.emoji} ${esc(counter.label)}</b>`));
+    }
   }
-  if (vm.phase === 'LOBBY') out.push(p(`<i>Мест: ${vm.slots.used}/${vm.slots.max}. Лидер жмёт «Старт».</i>`));
-  if (vm.vote) for (const o of vm.vote.options) out.push(p(`<b>${o.key}</b>: ${esc(o.label)} · <i>${esc(o.hint)}</i>`));
-  if (vm.buffs.bossDmgPct || vm.buffs.bossHpPct) {
+  if (vm.phase !== 'SUMMARY') out.push(partyTable(vm));
+  if (vm.vote) {
+    out.push(p('<b>Куда идём?</b>'));
+    out.push(`<ul>${vm.vote.options.map((o) => `<li><b>${o.key} · ${esc(o.label)}</b>: ${esc(o.hint)}</li>`).join('')}</ul>`);
+  }
+  if (vm.phase === 'BOSS' || vm.phase === 'LOBBY') {
+    out.push(p(vm.phase === 'BOSS' ? '<b>Твой ход:</b> выбери стойку или оставь текущую' : '<b>Стойки</b> (меняются в любой момент кнопкой «⚙️ Мой герой»):'));
+    out.push(stanceList());
+  }
+  if ((vm.buffs.bossDmgPct || vm.buffs.bossHpPct) && vm.phase !== 'SUMMARY') {
     const b = [];
     if (vm.buffs.bossDmgPct) b.push(`урон по боссу +${vm.buffs.bossDmgPct}%`);
     if (vm.buffs.bossHpPct) b.push(`HP босса +${vm.buffs.bossHpPct}%`);
-    out.push(p(`🎒 ${b.join(', ')}`));
+    out.push(p(`🎒 Трофеи: ${b.join(', ')}`));
   }
-  if (vm.last && vm.phase !== 'LOBBY') {
-    out.push(`<blockquote expandable><b>${esc(vm.last.title)}</b><br/>${vm.last.lines.map(esc).join('<br/>')}</blockquote>`);
-  }
-  if (vm.roast) out.push(p(`🎙 <i>${esc(vm.roast)}</i>`));
   if (vm.summary) {
     const s = vm.summary;
-    out.push('<hr/>');
-    out.push(p(`<b>${s.outcome === 'VICTORY' ? '🏆 Босс повержен' : s.outcome === 'DEFEAT' ? '💀 Босс устоял' : 'Рейд отменён'}</b>`));
-    if (s.boss_max_hp) out.push(p(`Комнат зачищено: ${s.rooms_won}/3 · раундов с боссом: ${s.boss_rounds}`));
-    s.table.forEach((r, i) => {
-      const m = vm.party.find((x) => x.id === r.user_id);
-      out.push(p(`${i === 0 ? '⭐' : `${i + 1}.`} ${m ? m.emoji : ''} ${esc(r.name)}: ${r.boss_dmg} по боссу, ${r.dmg} всего, ${r.healed} лечения`));
-    });
-    out.push(p('<i>Новый рейд: /raid</i>'));
+    if (s.boss_max_hp) out.push(p(`Комнат зачищено: ${s.rooms_won} из ${content.LIMITS.rooms} · раундов с боссом: ${s.boss_rounds}`));
+    if (s.table.length) {
+      const rows = s.table.map((r, i) => {
+        const m = vm.party.find((x) => x.id === r.user_id);
+        return `<tr><td>${i === 0 ? '⭐' : i + 1}</td><td>${m ? m.emoji : ''} ${esc(r.name)}</td><td>${r.boss_dmg}</td><td>${r.dmg}</td><td>${r.healed}</td></tr>`;
+      });
+      out.push(`<table compact><tr><th></th><th>Герой</th><th>По боссу</th><th>Урон</th><th>Лечение</th></tr>${rows.join('')}</table>`);
+    }
   }
+
+  // 3. Что делать
+  out.push(`<footer>${systemLine(vm, opts)}</footer>`);
   for (const row of vm.buttons) {
     out.push(`<tg-button-row>${row.map((b) => `<tg-button type="callback_data" data="${esc(b.data)}">${esc(b.text)}</tg-button>`).join('')}</tg-button-row>`);
   }
