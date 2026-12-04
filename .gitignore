@@ -1,0 +1,4 @@
+.env
+*.env
+spikes/stage0/results.jsonl
+node_modules/
