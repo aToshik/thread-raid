@@ -50,7 +50,8 @@ test('GM пишет сцену следующей фазы в перерыве: 
   assert.equal(s.scene.text, 'Скелеты стерегут ржавые стойки.');
   assert.equal(s.scene.voice, 'llm');
   h.advance(5000); await h.bot.sweep();
-  assert.match(h.board(), /🎙 <b>Мастер:<\/b> <i>Скелеты стерегут/, 'сцена помечена голосом мастера');
+  assert.match(h.board(), /<blockquote><i>Скелеты стерегут/, 'описание сцены без метки: «Мастер» говорит только в реакции на итог');
+  assert.doesNotMatch(h.board(), /Мастер:<\/b> <i>Скелеты/);
   const gmLog = h.logs.filter((e) => e.event === 'gm');
   assert.ok(gmLog.every((e) => e.voice === 'llm' && Array.isArray(e.fallback_fields)));
 });
@@ -65,4 +66,38 @@ test('системный промпт кешируется, а ответ без
   const { scene, repairs } = validateScene({ scene_title: 'Склеп', scene_text: 'Тут тихо и сыро.', modifier_id: 'MOD_NONE', roast: 'Отряд идёт вперёд.', roast_target: 'squad' }, req);
   assert.deepEqual(repairs, []);
   assert.equal(scene.choices.length, 2, 'варианты берутся из движка');
+});
+
+test('подкол Мастера отдельным постом сам удаляется, а время дедлайна показано в поясе чата', async () => {
+  const h = setup();
+  await h.msg(A, '/raid');
+  await h.press(A, 'JG'); await h.press(B, 'JS'); await h.press(A, 'S');
+  await h.press(A, 'OSTRIKE'); // Борис молчит
+  const s0 = (await h.store.get(CHAT)).state;
+  assert.match(h.board(), /⏳ до \d\d:\d\d/);
+  const fmt = (ms, tz) => new Intl.DateTimeFormat('en-GB', { timeZone: tz, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(ms));
+  assert.ok(h.board().includes(`до ${fmt(s0.deadline, 'Asia/Jerusalem')}`), 'часы по Asia/Jerusalem, а не по МСК');
+  h.advance(s0.deadline - Date.UTC(2026, 11, 4, 12, 0, 0) + 1000);
+  await h.bot.sweep();
+  const bait = h.calls.find((c) => c.method === 'sendMessage' && /^🎭/.test(c.params.text ?? ''));
+  assert.ok(bait, 'подкол за пропущенный ход опубликован');
+  const sent = h.calls.indexOf(bait);
+  h.advance(50e3); await h.bot.sweep();
+  const del = h.calls.filter((c, i) => i > sent && c.method === 'deleteMessage');
+  assert.ok(del.length >= 1, 'пост подкола удалён по таймеру');
+});
+
+test('эпилог не дублирует строку MVP, а промпты требуют приземлённого тона и не пересказывать сцену', async () => {
+  const { getEpilogue, SYSTEM_PROMPT, EPILOGUE_SYSTEM_PROMPT, renderChronicle } = await import('../../gm/index.js');
+  const fetch = async () => ({ ok: true, status: 200, json: async () => ({ content: [{ type: 'text', text: JSON.stringify({ epilogue: '{p1} держал строй и вовремя падал.', mvp_line: 'MVP: {p1}, 459 урона' }) }], usage: {} }) });
+  const report = { phase: 'BOSS', step: 3, outcome: 'WIN', fighters: [{ user_id: 'u1', archetype: 'BLADE', preset: 'AGGRO', hp_before: 20, hp_after: 10, max_hp: 100, dmg_dealt: 459, healed: 0, downed: false }] };
+  const r = await getEpilogue([report], { names: { u1: 'Аня' }, outcome: 'VICTORY', match_id: 'm', story: { title: 'Свечи', ending: 'Лич рассыпается.' } }, { apiKey: 'k', fetch });
+  assert.equal(r.source, 'llm');
+  assert.ok(!/MVP/.test(r.epilogue));
+  const text = renderChronicle([report], { names: { u1: 'Аня' }, outcome: 'VICTORY', epilogue: r.epilogue, story: { title: 'Свечи', lines: ['Бит'], ending: 'Лич рассыпается.' } });
+  assert.equal((text.match(/Лич рассыпается/g) || []).length, 1, 'финал арки один раз');
+  assert.equal((text.match(/459/g) || []).length, 1, 'MVP один раз');
+  assert.match(SYSTEM_PROMPT, /не пересказывает scene_text/);
+  assert.match(SYSTEM_PROMPT, /Плохо:/); assert.match(SYSTEM_PROMPT, /Хорошо:/);
+  assert.match(EPILOGUE_SYSTEM_PROMPT, /не пересказывай/);
 });

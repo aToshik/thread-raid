@@ -104,6 +104,7 @@ function playFullMatch(seed, { counter = true } = {}) {
     s = act(s, { type: 'PRESET', userId: '103', preset: 'FOCUS' }, now).state;
     assert.equal(s.phase, 'ROOM', 'пресет в комнате не закрывает фазу');
     for (const u of users.slice(0, 3)) {
+      if (s.phase !== 'ROOM' || s.players.find((p) => p.id === u)?.sitOut) continue;
       const r = act(s, { type: 'VOTE', userId: u, choice: 'A', phaseSeq: s.phaseSeq }, now);
       s = r.state; events.push(...r.events);
     }
@@ -113,6 +114,7 @@ function playFullMatch(seed, { counter = true } = {}) {
     const pre = counter ? content.BOSS_INTENTS[s.boss.intent].counter : 'AGGRO';
     for (const u of users.slice(0, 3)) {
       if (s.phase !== 'BOSS') break;
+      if (s.players.find((p) => p.id === u)?.sitOut) continue;
       if (u !== '102') { const p = act(s, { type: 'PRESET', userId: u, preset: pre }, now); s = p.state; events.push(...p.events); }
       const r = act(s, { type: 'READY', userId: u }, now);
       s = r.state; events.push(...r.events);
@@ -164,12 +166,13 @@ test('детерминизм: одинаковый seed и действия да
 });
 
 test('контр-пресет против намерения босса помогает (на 40 сидах)', () => {
+  const left = (m) => (m.s.boss ? m.s.boss.hp : 0);
   let withCounter = 0; let without = 0;
   for (let i = 0; i < 40; i++) {
-    if (playFullMatch(`cmp-${i}`, { counter: true }).s.outcome === 'VICTORY') withCounter++;
-    if (playFullMatch(`cmp-${i}`, { counter: false }).s.outcome === 'VICTORY') without++;
+    withCounter += left(playFullMatch(`cmp-${i}`, { counter: true }));
+    without += left(playFullMatch(`cmp-${i}`, { counter: false }));
   }
-  assert.ok(withCounter > without, `counter ${withCounter} vs plain ${without}`);
+  assert.ok(withCounter < without, `у босса осталось: с контрой ${withCounter}, без ${without}`);
 });
 
 test('поражение: босс не убит за 3 раунда', () => {
@@ -495,6 +498,7 @@ test('новое действие подхватывается без правк
   A.TEST_TRAP = { emoji: '🪤', label: 'Ловушка', hint: 'Враги −50% HP', effects: [{ op: 'enemy_hp_mult', value: -0.5 }] };
   try {
     let s = act(lobby(1), { type: 'START', userId: '101' }).state;
+    s = JSON.parse(JSON.stringify(s)); s.scene.acts = { ...(s.scene.acts ?? {}), TEST_TRAP: 'Ловушка' }; // действие предлагает сцена (acts)
     const r = act(s, { type: 'ROOM_ACT', userId: '101', act: 'TEST_TRAP' });
     const rep = r.events.find((e) => e.type === 'ROOM_RESOLVED').report;
     assert.equal(rep.actions['101'], 'TEST_TRAP');
@@ -541,4 +545,104 @@ test('перерыв между раундами: итог сначала, но�
   const t = checkDeadlines(s, s.deadline);
   assert.equal(t.state.phase, 'ROOM');
   assert.equal(t.state.deadline, s.deadline + content.MODES[s.mode].roomMs);
+});
+
+// ------------------------------------------------------------ павшие и контекстные действия
+
+/** Двигает рейд к закрытию фазы, пока не выполнится условие или не кончится guard. */
+function playUntil(s, cond, pick = (st, p) => (st.phase === 'ROOM' ? { type: 'ROOM_ACT', userId: p.id, act: 'STRIKE' } : st.phase === 'BOSS' ? { type: 'READY', userId: p.id } : { type: 'NEXT', userId: p.id })) {
+  let t = T0;
+  for (let i = 0; i < 400 && !cond(s) && s.phase !== 'SUMMARY'; i++) {
+    t += 1000;
+    for (const p of s.players) { if (cond(s) || s.phase === 'SUMMARY') break; s = reduce(s, pick(s, p), t).state; }
+  }
+  return s;
+}
+
+test('павший пропускает следующую фазу: не ждём его, не принимаем от него действия, потом он встаёт', () => {
+  let s = act(lobby(2), { type: 'START', userId: '101' }).state;
+  s = JSON.parse(JSON.stringify(s));
+  s.players[1].hp = 0; s.players[1].sitOut = true; s.players[1].acted = true; // как после падения в прошлом раунде
+  let vm = buildBoardViewModel(s);
+  assert.deepEqual(vm.progress.waitingFor, ['P0'], 'павшего не ждём');
+  assert.equal(vm.progress.total, 1);
+  assert.equal(reduce(s, { type: 'ROOM_ACT', userId: '102', act: 'STRIKE' }, T0).error.code, 'DOWNED');
+  const r = reduce(s, { type: 'ROOM_ACT', userId: '101', act: 'STRIKE' }, T0);
+  assert.equal(r.error, null);
+  const rep = r.events.find((e) => e.type === 'ROOM_RESOLVED').report;
+  assert.ok(rep.revived.includes('102'), 'после пропущенной фазы встаёт');
+  s = r.state;
+  assert.equal(s.players[1].sitOut, false);
+  assert.ok(s.players[1].hp > 0);
+  assert.equal(s.phase, 'INTERMISSION');
+  assert.deepEqual(buildBoardViewModel(s).progress.waitingFor, ['P0', 'P1'], 'в перерыве просим принять всех живых');
+});
+
+test('павший в раунде пропустит следующий, а если пали все, рейд проигран сразу', () => {
+  let s = act(lobby(1), { type: 'START', userId: '101' }).state;
+  s = JSON.parse(JSON.stringify(s));
+  s.players[0].hp = 1; // любой удар валит героя
+  s.scene.enemy = 'GOLEM';
+  const r = reduce(s, { type: 'ROOM_ACT', userId: '101', act: 'STRIKE' }, T0);
+  assert.ok(r.state.players[0].hp <= 0, 'герой с 1 HP падает');
+  assert.equal(r.state.phase, 'SUMMARY'); assert.equal(r.state.outcome, 'DEFEAT');
+  // двое: один пал, второй жив: рейд идёт дальше, павший отмечен
+  let t = lobby(2);
+  t = act(t, { type: 'START', userId: '101' }).state;
+  t = JSON.parse(JSON.stringify(t));
+  t.players[0].hp = 1; t.scene.enemy = 'GOLEM';
+  const r2 = reduce(t, { type: 'ROOM_ACT', userId: '101', act: 'STRIKE' }, T0);
+  const r3 = reduce(r2.state, { type: 'ROOM_ACT', userId: '102', act: 'COVER' }, T0);
+  assert.notEqual(r3.state.phase, 'SUMMARY');
+  const rep = r3.events.find((e) => e.type === 'ROOM_RESOLVED').report;
+  assert.ok(r3.state.players[0].hp <= 0 && r3.state.players[0].sitOut && rep.downed_next.includes('101'));
+});
+
+test('все пали: поражение, даже если босса ещё не было', () => {
+  let s = act(lobby(2), { type: 'START', userId: '101' }).state;
+  s = JSON.parse(JSON.stringify(s));
+  for (const p of s.players) p.hp = 1;
+  s.scene.enemy = 'GOLEM';
+  s = playUntil(s, (st) => st.phase === 'SUMMARY' || st.phase === 'INTERMISSION', (st, p) => ({ type: 'ROOM_ACT', userId: p.id, act: 'STRIKE' }));
+  assert.ok(s.players.every((p) => p.hp <= 0));
+  assert.equal(s.phase, 'SUMMARY'); assert.equal(s.outcome, 'DEFEAT'); assert.equal(s.summary.boss_hp_left, null);
+});
+
+test('действия комнаты контекстные: у каждой сцены свои названия, а механика та же', () => {
+  const names = new Set();
+  for (const sc of content.SCENES) {
+    const list = content.sceneActions(sc.acts);
+    assert.ok(list.length >= 3, `${sc.id}: общие действия`);
+    names.add(list.map((a) => a.label).join('|'));
+  }
+  assert.equal(names.size, content.SCENES.length, 'наборы названий не повторяются между сценами');
+  let s = act(lobby(2), { type: 'START', userId: '101' }).state;
+  const vm = buildBoardViewModel(s);
+  const labels = content.sceneActions(s.scene.acts).filter((a) => !a.classes).map((a) => a.label);
+  assert.deepEqual(vm.vote.options.filter((o) => o.id !== 'CLASS').map((o) => o.label), labels);
+  const me = buildPersonalViewModel(s, '101');
+  assert.ok(me.buttons.flat().some((b) => labels.some((l) => b.text.includes(l))), 'в меню героя те же названия');
+  // действие, которого сцена не предлагает, не принимается
+  const x = JSON.parse(JSON.stringify(s));
+  x.scene.acts = { STRIKE: 'Бить', COVER: 'Прикрыться' };
+  assert.equal(reduce(x, { type: 'ROOM_ACT', userId: '101', act: 'SCOUT' }, T0).error.code, 'BAD_ARG');
+  const ok = reduce(x, { type: 'ROOM_ACT', userId: '101', act: 'COVER' }, T0);
+  assert.equal(ok.error, null);
+  // в отчёте остаётся название из сцены
+  const done = reduce(ok.state, { type: 'ROOM_ACT', userId: '102', act: 'STRIKE' }, T0);
+  const rep = done.events.find((e) => e.type === 'ROOM_RESOLVED').report;
+  assert.deepEqual(rep.fighters.map((f) => f.act_label), ['Прикрыться', 'Бить']);
+  assert.ok(rep.route_label);
+});
+
+test('validateContent: у сцены без acts или с чужим действием ошибка', async () => {
+  const { validateContent } = await import('../src/content-check.js');
+  assert.deepEqual(validateContent(), []);
+  const sc = content.SCENES[0]; const keep = sc.acts;
+  try {
+    sc.acts = { STRIKE: 'Бить', NOPE: 'Что-то' };
+    assert.match(validateContent().join('\n'), /нет такого действия/);
+    sc.acts = { COVER: 'Прикрыться' };
+    assert.match(validateContent().join('\n'), /по умолчанию/);
+  } finally { sc.acts = keep; }
 });

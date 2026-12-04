@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-const ORDER = ['rng', 'content', 'arcs', 'combat', 'protocol', 'engine', 'view', 'render-text'];
+const ORDER = ['rng', 'acts', 'content', 'arcs', 'combat', 'protocol', 'engine', 'view', 'render-text'];
 const { ENGINE_VERSION } = await import(join(root, 'src/content.js'));
 
 let body = '';

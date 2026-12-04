@@ -9,7 +9,7 @@
 // api(method, params) -> Promise<{ok, result?, error_code?, description?, parameters?}>, не бросает.
 import {
   createMatch, reduce, checkDeadlines, buildBoardViewModel, buildPersonalViewModel,
-  renderBoardHtml, renderPersonalHtml, buttonToAction, decodeButton, ERRORS, content, storyContext,
+  renderBoardHtml, renderPersonalHtml, buttonToAction, decodeButton, ERRORS, content, storyContext, ARCS,
 } from '../../engine/src/index.js';
 import { getGMAction, getEpilogue, renderChronicle, warmupGM, getBait } from '../../gm/index.js';
 import {
@@ -35,6 +35,8 @@ export const DEFAULT_CONFIG = Object.freeze({
   /** Баннер смены фазы: сколько висит, и сколько доска ждёт после него (только где есть интервал, deferBoard). */
   bannerTtlMs: 5500,
   bannerHoldMs: 2500,
+  /** Подкол Мастера отдельным постом: читается пару ритмов и сам удаляется. */
+  baitTtlMs: 45e3,
   /** Личное меню игрока удаляется само через это время или при смене фазы. */
   ephTtlMs: 120e3,
 });
@@ -78,7 +80,7 @@ const ACK = {
   CANCEL: () => 'Рейд отменён',
   PRESET: (a) => { const x = content.PRESETS[a.preset]; return `Стойка ${x.emoji} ${x.label}: ${x.desc} (${x.hint})`; },
   VOTE: () => 'Выбор принят',
-  ROOM_ACT: (a) => { const x = content.ROOM_ACTIONS[a.act]; return `Ты: ${x.emoji} ${x.label}`; },
+  ROOM_ACT: (a, st) => { const x = content.sceneActions(st?.scene?.acts).find((y) => y.id === a.act) ?? content.ROOM_ACTIONS[a.act]; return `Ты: ${x.emoji} ${x.label}`; },
   READY: () => 'Готов! Ждём остальных',
   SKILL: (a) => {
     if (a.slot === '0') return 'Приём не берёшь в этом раунде';
@@ -325,7 +327,7 @@ export function createBot(deps) {
       if (res.state !== row.state) await commit(row, res.state, res.events);
       return null;
     }
-    await reply(ACK[parsed.action.type]?.(parsed.action) ?? 'Принято');
+    await reply(ACK[parsed.action.type]?.(parsed.action, row.state) ?? 'Принято');
     await commit(row, res.state, res.events);
     if (ephemeral) await refreshEphemeral(row, from.id, ephemeral);
     return null;
@@ -501,6 +503,9 @@ export function createBot(deps) {
     row.outbox = [...(row.outbox || []), ['sendMessage', { chat_id: row.chatId, text: buildCard(s, daily, s.daily.day) }]];
   }
 
+  /** Имя босса: из состояния, а до его появления из арки рейда (не «Король-лич» по умолчанию). */
+  const bossNameOf = (s) => s.boss?.name ?? ARCS[s.arc?.id]?.boss?.name ?? content.BOSS.name;
+
   const mentionHtml = (uid, name) => `<a href="tg://user?id=${uid}">${escHtml(name)}</a>`;
 
   /**
@@ -533,7 +538,7 @@ export function createBot(deps) {
     } catch (e) { log({ event: 'bait_error', error: String(e) }); }
     if (!bait) return;
     log({ event: 'bait', chatId: row.chatId, kind, source: bait.source });
-    row.outbox = [...(row.outbox || []), ['sendMessage', { chat_id: row.chatId, text: `🎭 ${bait.html}`, parse_mode: 'HTML' }]];
+    row.outbox = [...(row.outbox || []), ['sendMessage', { chat_id: row.chatId, text: `🎭 ${bait.html}`, parse_mode: 'HTML' }, { ttlMs: cfg.baitTtlMs }]];
   }
 
   function trackMeta(row, events) {
@@ -559,7 +564,7 @@ export function createBot(deps) {
       voters: report?.phase === 'ROOM' ? row.meta.lastVoters : undefined,
       match_id: s.matchId,
       phaseSeq: s.phaseSeq,
-      boss_name: s.boss?.name ?? content.BOSS.name,
+      boss_name: bossNameOf(s),
       story: storyContext(s, { phase: s.phase, step: s.step, intent: s.boss?.intent }),
       boss_hp_pct: s.boss ? Math.round((100 * s.boss.hp) / s.boss.maxHp) : undefined,
       recent_modifiers: s.history.map((r) => r.modifier_id).slice(-3),
@@ -587,11 +592,11 @@ export function createBot(deps) {
     const s = row.state;
     if (s.outcome === 'CANCELLED' && !s.history.length) return;
     const names = Object.fromEntries(s.players.map((p) => [p.id, p.name]));
-    const ctx = { names, outcome: s.outcome, match_id: s.matchId, boss_name: s.boss?.name ?? content.BOSS.name, story: s.summary?.story };
+    const ctx = { names, outcome: s.outcome, match_id: s.matchId, boss_name: bossNameOf(s), story: s.summary?.story };
     let epilogue;
     try { epilogue = (await getEpilogue(s.history, ctx, gmOpts)).epilogue; } catch { /* шаблон */ }
     const text = renderChronicle(s.history, { ...ctx, epilogue });
-    row.outbox = [...(row.outbox || []), ['sendMessage', { chat_id: row.chatId, text: `📜 ${text}` }]];
+    row.outbox = [...(row.outbox || []), ['sendMessage', { chat_id: row.chatId, text: text }]];
   }
 
   // ------------------------------------------------------------ доска
@@ -617,13 +622,13 @@ export function createBot(deps) {
       };
     }
     if (mode === 'rich') {
-      const html = renderBoardRich(vm, { tzOffsetMin: cfg.tzOffsetMin });
+      const html = renderBoardRich(vm, { tzOffsetMin: cfg.tzOffsetMin, tz: (row.daily && row.daily.tz) || DEFAULT_TZ });
       return {
         send: ['sendRichMessage', { chat_id: row.chatId, rich_message: { html } }],
         edit: (msgId) => ['editMessageText', { chat_id: row.chatId, message_id: msgId, rich_message: { html } }],
       };
     }
-    const msg = renderBoardHtml(vm, { tzOffsetMin: cfg.tzOffsetMin });
+    const msg = renderBoardHtml(vm, { tzOffsetMin: cfg.tzOffsetMin, tz: (row.daily && row.daily.tz) || DEFAULT_TZ });
     return {
       send: ['sendMessage', { chat_id: row.chatId, ...msg }],
       edit: (msgId) => ['editMessageText', { chat_id: row.chatId, message_id: msgId, ...msg }],
@@ -661,9 +666,11 @@ export function createBot(deps) {
     if (t < (b.retryAt || 0)) return;
     // сначала очередь (хроника), потом доска
     while (row.outbox?.length && budgetLeft(row, t) > cfg.reserve) {
-      const r = await chatApi(row, ...row.outbox[0]);
+      const [method, params, opts] = row.outbox[0];
+      const r = await chatApi(row, method, params);
       if (!r.ok && r.error_code === 429) return;
       row.outbox.shift();
+      if (r.ok && opts?.ttlMs && r.result?.message_id) row.meta.bannerMsgs = [...(row.meta.bannerMsgs ?? []), { id: r.result.message_id, deleteAt: now() + opts.ttlMs }];
     }
     await flushBanner(row);
     if (b.msgId && b.pin === 'pending') await pinBoard(row);

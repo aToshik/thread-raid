@@ -10,11 +10,20 @@ export function bar(percent, width = 10) {
   return '▰'.repeat(full) + '▱'.repeat(width - full);
 }
 
-/** Время дедлайна текстом «до 16:30». tzOffsetMin — смещение часового пояса чата (по умолчанию МСК). */
-export function formatDeadline(at, tzOffsetMin = 180) {
-  const d = new Date(at + tzOffsetMin * 60e3);
-  const hh = String(d.getUTCHours()).padStart(2, '0');
-  const mm = String(d.getUTCMinutes()).padStart(2, '0');
+/** Время дедлайна текстом «до 16:30». tz — IANA-пояс чата (приоритетнее), иначе tzOffsetMin (по умолчанию МСК). */
+export function formatDeadline(at, tzOffsetMin = 180, tz = null) {
+  let hh; let mm;
+  if (tz) {
+    try {
+      const parts = new Intl.DateTimeFormat('en-GB', { timeZone: tz, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(new Date(at));
+      hh = parts.find((x) => x.type === 'hour').value; mm = parts.find((x) => x.type === 'minute').value;
+    } catch { tz = null; }
+  }
+  if (!tz) {
+    const d = new Date(at + tzOffsetMin * 60e3);
+    hh = String(d.getUTCHours()).padStart(2, '0');
+    mm = String(d.getUTCMinutes()).padStart(2, '0');
+  }
   return `до ${hh}:${mm}`;
 }
 
@@ -29,12 +38,13 @@ export function renderBoardHtml(vm, opts = {}) {
   // итог раунда уходит отдельной карточкой (см. phaseBanner в bot.js); на доске остаётся кнопка «📜 Итог»
   if (vm.last && (vm.phase === 'SUMMARY' || vm.phase === 'INTERMISSION')) {
     const roast = vm.roast ? `\n🎙 ${vm.voice === 'llm' ? '<b>Мастер:</b> ' : ''}<i>${esc(vm.roast)}</i>` : '';
-    L.push(`<blockquote expandable><b>📜 ${esc(vm.last.title)}</b>\n${vm.last.lines.map(esc).join('\n')}${roast}</blockquote>`);
+    const inBreak = vm.phase === 'INTERMISSION'; // заголовок итога в перерыве уже в шапке доски
+    L.push(`<blockquote${inBreak ? '' : ' expandable'}>${inBreak ? '' : `<b>📜 ${esc(vm.last.title)}</b>\n`}${vm.last.lines.map(esc).join('\n')}${roast}</blockquote>`);
   }
-  L.push(`<b>${esc(vm.header.title)}</b>`);
+  L.push(`<b>${esc(vm.phase === 'INTERMISSION' && vm.last ? `📜 ${vm.last.title}` : vm.header.title)}</b>`);
   if (vm.story && (vm.phase === 'LOBBY' || (vm.phase === 'ROOM' && vm.step === 1 && !vm.last))) L.push(`📖 <b>${esc(vm.story.title)}</b>: ${esc(vm.story.hook)}`);
   if (vm.scene && vm.phase !== 'SUMMARY') {
-    L.push(`${vm.scene.voice === 'llm' ? '🎙 <b>Мастер:</b> ' : ''}<i>${esc(vm.scene.text)}</i>`);
+    L.push(`<i>${esc(vm.scene.text)}</i>`);
     if (vm.scene.modifier.id !== 'MOD_NONE') L.push(`${vm.scene.modifier.icon ?? '🌀'} <b>${esc(vm.scene.modifier.label)}</b>: ${esc(vm.scene.modifier.desc)}`);
   }
   if (vm.boss) {
@@ -46,7 +56,7 @@ export function renderBoardHtml(vm, opts = {}) {
   L.push('');
   if (!vm.party.length) L.push('<i>Отряд пуст. Выбери класс, чтобы вступить.</i>');
   for (const p of vm.party) {
-    const mark = vm.progress ? (p.acted ? '✅' : '⌛') : '';
+    const mark = vm.progress ? (p.sitOut ? '💤' : p.acted ? '✅' : '⌛') : '';
     L.push(`${p.emoji} ${esc(p.name)}${p.isLeader ? ' 👑' : ''} ${bar(p.pct, 8)} ${p.hp}/${p.maxHp} · ${p.presetEmoji} ${esc(p.presetLabel)} ${mark}`.trim());
   }
   if (vm.phase === 'LOBBY') L.push(`<i>Мест: ${vm.slots.used}/${vm.slots.max}. Лидер жмёт «Старт».</i>`);
@@ -71,7 +81,7 @@ export function renderBoardHtml(vm, opts = {}) {
     });
   }
   const sys = [esc(vm.header.badge)];
-  if (vm.deadline) sys.push(`⏳ ${formatDeadline(vm.deadline.at, opts.tzOffsetMin)}${vm.deadline.soft ? ' или когда сходят все' : ''}`);
+  if (vm.deadline) sys.push(`⏳ ${formatDeadline(vm.deadline.at, opts.tzOffsetMin, opts.tz)}${vm.deadline.soft ? ' или когда сходят все' : ''}`);
   L.push('', `<i>${sys.join(' · ')}</i>`);
   return {
     text: L.join('\n'),
@@ -83,7 +93,7 @@ export function renderBoardHtml(vm, opts = {}) {
 /** Короткая подпись для виджета: текстовый минимум для старых клиентов + тексты GM. */
 export function renderWidgetCaption(vm, opts = {}) {
   const parts = [`${vm.header.title} · ${vm.header.badge}`];
-  if (vm.deadline) parts.push(`⏳ ${formatDeadline(vm.deadline.at, opts.tzOffsetMin)}`);
+  if (vm.deadline) parts.push(`⏳ ${formatDeadline(vm.deadline.at, opts.tzOffsetMin, opts.tz)}`);
   if (vm.scene) parts.push(vm.scene.text);
   if (vm.roast) parts.push(`🎙 ${vm.roast}`);
   return parts.join('\n').slice(0, 1024);

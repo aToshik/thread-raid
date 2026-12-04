@@ -39,6 +39,19 @@ function makeRng(holder) {
   };
 }
 
+// ---- src/acts.js
+// Названия действий комнаты под конкретную сцену. Чистые данные, без импортов.
+//
+// Сцена (запись SCENES или бит арки) может иметь поле acts: { <id действия из ROOM_ACTIONS>: 'Название под сцену' }.
+// Действие остаётся примитивом с теми же эффектами, меняется только подача: «Прикрыть» в склепе
+// становится «Задуть огарки». Набор ключей и есть набор действий комнаты. Без acts комната предлагает общие
+// действия с их стандартными названиями.
+
+/** actSet(прикрыть, разведать, атаковать, приём воина, приём разбойника, приём клирика) → acts. */
+const actSet = (cover, scout, strike, door, lock, curse) => ({
+  COVER: cover, SCOUT: scout, STRIKE: strike, BREAK_DOOR: door, PICK_LOCK: lock, LIFT_CURSE: curse,
+});
+
 // ---- src/content.js
 // Игровой контент и баланс. Все числа здесь, чтобы крутить их после плейтеста,
 // не трогая логику. AI GM меняет только тексты и modifier из белого списка.
@@ -124,13 +137,13 @@ const ROOM_RULES = {
 
 /** Фоллбэк-пул сцен (ROADMAP этап 4). GM может переписать тексты через GM_SCENE. */
 const SCENES = [
-  { id: 'R01', artTag: 'crypt', enemy: 'RAT', modifier: 'MOD_ACID_MIST', choices: ['RUSH', 'SAFE'], title: 'Затопленный склеп', text: 'Из канав поднимается ядовитый пар, а гоблины уже делят ваши кошельки.' },
-  { id: 'R02', artTag: 'armory', enemy: 'DRONE', modifier: 'MOD_OVERCHARGE', choices: ['LOOT', 'SNEAK'], title: 'Оружейная мёртвых', text: 'Скелеты-лучники стерегут ржавые стойки. В углу поблёскивает окованный сундук.' },
-  { id: 'R03', artTag: 'gate', enemy: 'GOLEM', modifier: 'MOD_IRON_WALL', choices: ['RUSH', 'SNEAK'], title: 'Зал стражей', text: 'Каменный голем дремлет у ворот. Сбоку осыпается узкий тайный лаз.' },
-  { id: 'R04', artTag: 'swamp', enemy: 'WISP', modifier: 'MOD_BOSS_RAGE', choices: ['SAFE', 'LOOT'], title: 'Болото огоньков', text: 'Огоньки манят в трясину и злятся, когда за ними не идут. Луна над болотом багровеет.' },
-  { id: 'R05', artTag: 'library', enemy: 'DRONE', modifier: 'MOD_NONE', choices: ['LOOT', 'SAFE'], title: 'Библиотека лича', text: 'Полки ломятся от запретных книг. Скелеты охраняют их, не умея читать.' },
-  { id: 'R06', artTag: 'bridge', enemy: 'RAT', modifier: 'MOD_OVERCHARGE', choices: ['RUSH', 'LOOT'], title: 'Подвесной мост', text: 'Мост скрипит над пропастью. Гоблины требуют пошлину и не принимают торг.' },
-  { id: 'R07', artTag: 'mine', enemy: 'GOLEM', modifier: 'MOD_ACID_MIST', choices: ['SAFE', 'SNEAK'], title: 'Ядовитые копи', text: 'С потолка капает яд и точит камень голема. И ваши доспехи заодно.' },
+  { id: 'R01', artTag: 'crypt', enemy: 'RAT', modifier: 'MOD_ACID_MIST', choices: ['RUSH', 'SAFE'], acts: actSet('Закрыться от пара', 'Найти сток воды', 'Гнать гоблинов', 'Выбить решётку', 'Тиснуть кошельки', 'Разогнать пар'), title: 'Затопленный склеп', text: 'Из канав поднимается ядовитый пар, а гоблины уже делят ваши кошельки.' },
+  { id: 'R02', artTag: 'armory', enemy: 'DRONE', modifier: 'MOD_OVERCHARGE', choices: ['LOOT', 'SNEAK'], acts: actSet('Щиты вверх', 'Высмотреть лучников', 'Лезть на стойки', 'Снести стойку', 'Вскрыть сундук', 'Заговорить ржавчину'), title: 'Оружейная мёртвых', text: 'Скелеты-лучники стерегут ржавые стойки. В углу поблёскивает окованный сундук.' },
+  { id: 'R03', artTag: 'gate', enemy: 'GOLEM', modifier: 'MOD_IRON_WALL', choices: ['RUSH', 'SNEAK'], acts: actSet('Встать перед големом', 'Проверить лаз', 'Разбудить кувалдой', 'Вынести ворота', 'Снять замок с ворот', 'Стереть руну голема'), title: 'Зал стражей', text: 'Каменный голем дремлет у ворот. Сбоку осыпается узкий тайный лаз.' },
+  { id: 'R04', artTag: 'swamp', enemy: 'WISP', modifier: 'MOD_BOSS_RAGE', choices: ['SAFE', 'LOOT'], acts: actSet('Держаться кочек', 'Пойти за огоньком', 'Гасить огоньки', 'Прорубить тропу', 'Достать сундук из тины', 'Успокоить луну'), title: 'Болото огоньков', text: 'Огоньки манят в трясину и злятся, когда за ними не идут. Луна над болотом багровеет.' },
+  { id: 'R05', artTag: 'library', enemy: 'DRONE', modifier: 'MOD_NONE', choices: ['LOOT', 'SAFE'], acts: actSet('Прикрыться стеллажами', 'Найти нужную полку', 'Бить скелетов-стражей', 'Выбить дверь хранилища', 'Вскрыть запретный том', 'Снять печать с книг'), title: 'Библиотека лича', text: 'Полки ломятся от запретных книг. Скелеты охраняют их, не умея читать.' },
+  { id: 'R06', artTag: 'bridge', enemy: 'RAT', modifier: 'MOD_OVERCHARGE', choices: ['RUSH', 'LOOT'], acts: actSet('Держать мост щитами', 'Искать обход под мостом', 'Не платить, а бить', 'Сломать шлагбаум', 'Стащить кассу гоблинов', 'Заговорить канаты'), title: 'Подвесной мост', text: 'Мост скрипит над пропастью. Гоблины требуют пошлину и не принимают торг.' },
+  { id: 'R07', artTag: 'mine', enemy: 'GOLEM', modifier: 'MOD_ACID_MIST', choices: ['SAFE', 'SNEAK'], acts: actSet('Подпереть кровлю', 'Идти по карнизу', 'Бить сквозь капель', 'Обрушить свод на голема', 'Открыть вентиль', 'Нейтрализовать яд'), title: 'Ядовитые копи', text: 'С потолка капает яд и точит камень голема. И ваши доспехи заодно.' },
 ];
 
 /** Намерения босса: телеграфируются заранее, правильный пресет — контр (+20% урона, −20% входящего). */
@@ -226,6 +239,19 @@ const ROOM_ACTIONS = {
   LIFT_CURSE: { emoji: '✨', label: 'Снять проклятие', classes: ['SPARK'], hint: 'Гасит модификатор комнаты, отряд лечится на 10% HP',
     effects: [{ op: 'cancel_modifier', value: 1 }, { op: 'heal_pct', value: 0.1 }] },
 };
+/**
+ * Действия комнаты в порядке показа: [{ id, emoji, label, hint, classes }]. label берётся из scene.acts (подача под сцену),
+ * без acts предлагаются все общие действия со стандартными названиями. arch: оставить только доступные классу.
+ */
+function sceneActions(acts, arch = null) {
+  const entries = acts && Object.keys(acts).length
+    ? Object.entries(acts).filter(([id]) => ROOM_ACTIONS[id])
+    : Object.entries(ROOM_ACTIONS).filter(([, a]) => !a.classes).map(([id, a]) => [id, a.label]);
+  return entries
+    .map(([id, v]) => ({ id, emoji: (typeof v === 'object' && v.emoji) || ROOM_ACTIONS[id].emoji, label: typeof v === 'string' ? v : v.label, hint: ROOM_ACTIONS[id].hint, classes: ROOM_ACTIONS[id].classes ?? null }))
+    .filter((a) => !arch || !a.classes || a.classes.includes(arch));
+}
+
 /** Правила комнаты, которые действуют всегда (условия смотрят на выбор отряда). */
 const ROOM_GLOBAL_EFFECTS = [
   { op: 'dmg_taken_mult', value: 0.25, when: { action: 'COVER', max: 0 }, label: 'Никто не прикрыл отряд' },
@@ -266,6 +292,7 @@ const SECRET_PATHS = {
 // Решение игроков влияет на сюжет: тайный путь меняет бит комнаты (found вместо win), а число найденных
 // путей решает, какой финал победы увидит отряд.
 
+
 const SECRET = (label, hp = -0.06) => ({ label, when: { action: 'SCOUT', min: 1 }, effects: [{ op: 'enemy_hp_mult', value: hp }, { op: 'reward_add', value: 0.04 }] });
 
 const ARCS = {
@@ -283,18 +310,21 @@ const ARCS = {
     },
     beats: [
       { artTag: 'crypt', enemy: 'RAT', modifier: 'MOD_ACID_MIST', title: 'Склеп под часовней',
+        acts: actSet('Задуть огарки', 'Подкупить гоблинов', 'Ворваться с боем', 'Выломать крышку склепа', 'Забрать мешок свечей', 'Погасить чад заклятием'),
         text: 'В склепе чадят огарки. Гоблины таскают мешки со свечами, будто их кто-то послал.',
         secret: SECRET('Спустить воду и найти ход'),
         win: 'У гоблинов нашли письмо: «Всё пламя Брода к трону». Кто-то собирает свечи.',
         found: 'Тайный ход ведёт вниз: по нему носят свечи к трону. Кто-то собирает пламя.',
         loss: 'Гоблины ушли с мешками. Свечей в Броде стало ещё меньше.' },
       { artTag: 'armory', enemy: 'DRONE', modifier: 'MOD_OVERCHARGE', title: 'Оружейная мёртвых',
+        acts: actSet('Укрыться за щитами', 'Читать гербы', 'Ломать строй стражи', 'Вынести стойку с гербами', 'Вскрыть тайник', 'Вернуть страже память'),
         text: 'Скелеты-лучники стерегут стойки. На каждом щите огарок: стража забыла, кого защищает.',
         secret: SECRET('Обрушить стойки на стражу'),
         win: 'На щитах стёрто имя, но герб остался: стража служила королю этих земель.',
         found: 'В тайнике дневник короля: «Я забываю лицо. Чужие свечи помогают вспомнить».',
         loss: 'Стража не пустила вас к дневнику. Герб на щитах прочесть не вышло.' },
       { artTag: 'gate', enemy: 'GOLEM', modifier: 'MOD_IRON_WALL', title: 'Зал пустых портретов',
+        acts: actSet('Встать между портретами', 'Искать лаз за рамой', 'Атаковать стража', 'Вышибить двери трона', 'Снять замок с рамы', 'Вернуть портретам лица'),
         text: 'Каменный страж у дверей трона. С портретов на стенах стёрты лица, как и у лича.',
         secret: SECRET('Пройти лазом за портретом', -0.15),
         win: 'Двери трона распахнуты. За ними горят все свечи Брода, и трон ждёт хозяина.',
@@ -323,18 +353,21 @@ const ARCS = {
     },
     beats: [
       { artTag: 'swamp', enemy: 'WISP', modifier: 'MOD_ACID_MIST', title: 'Огни над гатью',
+        acts: actSet('Держаться кочек', 'Идти за огоньком', 'Гасить огни', 'Прорубить тропу', 'Вытащить сундук из тины', 'Успокоить огни'),
         text: 'Огоньки манят с гати в трясину. На ветках висят рыбацкие шапки, и ни одной головы под ними.',
         secret: SECRET('Идти за огоньками по кочкам'),
         win: 'Огоньки погасли. На кочке обронённый венец из тины, и он тёплый.',
         found: 'По кочкам вы дошли до тропы, которой пользуются сами огни. Она ведёт к венцам.',
         loss: 'Огоньки утащили вас в трясину и выплюнули назад. Рыбаки остались там.' },
       { artTag: 'bridge', enemy: 'RAT', modifier: 'MOD_OVERCHARGE', title: 'Мост из рёбер',
+        acts: actSet('Держать мост щитами', 'Искать брод', 'Не платить, а бить', 'Сломать шлагбаум', 'Стащить кассу пошлины', 'Снять венцы с гоблинов'),
         text: 'Гоблины-налётчики сторожат мост из гнилых брёвен. Они в венцах и требуют пошлину.',
         secret: SECRET('Пробраться под мостом'),
         win: 'Венцы гоблинов сходятся в один узор. Это карта к острову, где сидит хозяйка.',
         found: 'Под мостом сундук с венцами. Каждый подписан именем рыбака. Королева ведёт счёт.',
         loss: 'Гоблины забрали пошлину и ваши запасы. Остров на карте уже не отыскать.' },
       { artTag: 'mine', enemy: 'GOLEM', modifier: 'MOD_IRON_WALL', title: 'Корни у острова',
+        acts: actSet('Заслонить от ветвей', 'Выслушать шёпот', 'Рубить корни', 'Вырвать корень', 'Снять венец с ветвей', 'Вернуть имена'),
         text: 'Корневой голем стережёт остров. Из его ветвей свисают венцы, и он шепчет чьи-то имена.',
         secret: SECRET('Обойти корни по карнизу', -0.15),
         win: 'Голем рухнул. На острове трон, а на нём пустой венец, самый большой.',
@@ -363,18 +396,21 @@ const ARCS = {
     },
     beats: [
       { artTag: 'mine', enemy: 'GOLEM', modifier: 'MOD_ACID_MIST', title: 'Ядовитые копи',
+        acts: actSet('Подпереть кровлю', 'Идти по карнизу', 'Бить сквозь капель', 'Обрушить свод', 'Открыть вентиль', 'Очистить воздух'),
         text: 'В заброшенных копях капает яд. Голем стучит киркой в стену, будто ищет что-то внутри.',
         secret: SECRET('Обойти капли по карнизу'),
         win: 'Голем выбил из стены ржавую табличку: «Держите гору. Кормите сердце».',
         found: 'За жилой нашёлся старый проход. На стене рисунки: люди идут в гору и не выходят.',
         loss: 'Голем завалил проход. Табличку на стене прочесть не удалось.' },
       { artTag: 'bridge', enemy: 'RAT', modifier: 'MOD_OVERCHARGE', title: 'Мост над провалом',
+        acts: actSet('Придержать настил', 'Спросить старателей', 'Прорваться бегом', 'Выбить опору', 'Вскрыть ящик с кирками', 'Успокоить гору'),
         text: 'Над провалом скрипит мост. Гоблины-старатели в панике: говорят, гора проголодалась.',
         secret: SECRET('Спуститься по вороту'),
         win: 'Гоблины рассказали: король вынул сердце горы и держит у себя, а людей берёт для него.',
         found: 'Внизу штольня старателей. Они живы: король кормит гору рудой, но сердцу нужны люди.',
         loss: 'Гоблины бежали, и вы остались без проводника. В темноте стук стал громче.' },
       { artTag: 'gate', enemy: 'DRONE', modifier: 'MOD_NONE', title: 'Зал сердца',
+        acts: actSet('Пригнуться к стене', 'Слушать стук сердца', 'Бить скелетов', 'Раскрыть каменную дверь', 'Подобрать ключ к жиле', 'Утихомирить гул'),
         text: 'Скелеты-старатели молча долбят стену. В зале гудит сердце горы, и пол дрожит в такт.',
         secret: SECRET('Зайти со штольни'),
         win: 'Скелеты упали. Сердце горы бьётся за порогом, а рядом на троне король.',
@@ -403,18 +439,21 @@ const ARCS = {
     },
     beats: [
       { artTag: 'armory', enemy: 'DRONE', modifier: 'MOD_OVERCHARGE', title: 'Караулка у дороги',
+        acts: actSet('Пригнуться от стрел', 'Зайти с тыла', 'Штурмовать караулку', 'Вынести дверь караулки', 'Вскрыть оружейный ящик', 'Снять приказ целиться'),
         text: 'В караулке стоят скелеты-лучники, словно ждут смены. Они целятся в каждого, кто идёт мимо.',
         secret: SECRET('Зайти через окно'),
         win: 'У караула нашли приказ: «Стоять до моего возвращения». Печать королевская.',
         found: 'Из окна видно журнал караула: последняя запись «король не вернулся», а дальше пустота.',
         loss: 'Лучники прогнали вас с дороги. Приказ остался у них.' },
       { artTag: 'library', enemy: 'WISP', modifier: 'MOD_ACID_MIST', title: 'Часовня клятв',
+        acts: actSet('Закрыть огни ладонями', 'Читать клятвы', 'Гасить злые огни', 'Выбить дверь алтаря', 'Открыть ларец клятв', 'Произнести клятву за них'),
         text: 'В часовне горят огоньки: каждый хранит чью-то клятву. Они злятся, когда рядом идут молча.',
         secret: SECRET('Сжечь свиток у алтаря'),
         win: 'Огоньки угасли, а на алтаре осталась клятва рыцаря и лист для приказа, пустой.',
         found: 'В тайнике хроника: король погиб в тот же день и не вернётся. Рыцарь об этом не знает.',
         loss: 'Огоньки прогнали вас из часовни. Клятва осталась лежать, нераспечатанной.' },
       { artTag: 'gate', enemy: 'GOLEM', modifier: 'MOD_IRON_WALL', title: 'Ворота цитадели',
+        acts: actSet('Заслонить от привратника', 'Выведать пароль', 'Ломать привратника', 'Выбить ворота', 'Подобрать пароль к замку', 'Стереть руну молчания'),
         text: 'Каменный привратник не пускает без пароля. За воротами лязгает железо: рыцарь ходит кругами.',
         secret: SECRET('Пройти ходом для гонцов', -0.15),
         win: 'Привратник рассыпался. За воротами рыцарь стоит спиной и ждёт, как семь веков назад.',
@@ -470,7 +509,7 @@ function beatById(id) {
 function arcScene(arcState, k) {
   const id = arcState?.beats[k - 1];
   const b = id && beatById(id);
-  return b ? { id, artTag: b.beat.artTag, enemy: b.beat.enemy, modifier: b.beat.modifier, title: b.beat.title, text: b.beat.text, choices: ['RUSH', 'SAFE'] } : null;
+  return b ? { id, artTag: b.beat.artTag, enemy: b.beat.enemy, modifier: b.beat.modifier, title: b.beat.title, text: b.beat.text, acts: b.beat.acts ?? null, choices: ['RUSH', 'SAFE'] } : null;
 }
 
 /** Тайный путь сцены: из арки или из общего пула SECRET_PATHS (передаётся снаружи). */
@@ -527,7 +566,7 @@ function storyContext(s, next) {
     const b = beatById(s.arc.beats[next.step - 1])?.beat;
     if (b) {
       ctx.stage = next.step === 1 ? 'opening' : next.step >= rooms ? 'approach_boss' : 'rising';
-      ctx.beat = { title: b.title, text: b.text, enemy: b.enemy, modifier: b.modifier };
+      ctx.beat = { title: b.title, text: b.text, enemy: b.enemy, modifier: b.modifier, actions: Object.values(b.acts ?? {}) };
     }
   } else if (next?.phase === 'BOSS') {
     ctx.stage = 'boss';
@@ -809,6 +848,7 @@ const ERRORS = {
   NOT_LEADER: 'Это может только лидер рейда',
   NOT_ENOUGH: 'Нужен хотя бы один игрок',
   BAD_GM: 'Ответ GM не прошёл проверку',
+  DOWNED: 'Герой пал и пропускает этот раунд',
   COOLDOWN: 'Приём ещё перезаряжается, он вернётся в следующем раунде',
 };
 
@@ -968,6 +1008,7 @@ function reduce(state, action, now) {
     case 'READY': {
       if (!me) return fail('NOT_IN_MATCH');
       if (s.phase !== 'BOSS') return fail('WRONG_PHASE');
+      if (me.sitOut) return fail('DOWNED');
       me.acted = true;
       events.push({ type: 'READY', userId: uid });
       maybeCloseEarly(s, now, events);
@@ -976,8 +1017,8 @@ function reduce(state, action, now) {
     case 'ROOM_ACT': {
       if (!me) return fail('NOT_IN_MATCH');
       if (s.phase !== 'ROOM') return fail('WRONG_PHASE');
-      const def = ROOM_ACTIONS[action.act];
-      if (!def || (def.classes && !def.classes.includes(me.arch))) return fail('BAD_ARG');
+      if (me.sitOut) return fail('DOWNED');
+      if (!sceneActions(s.scene?.acts, me.arch).some((a) => a.id === action.act)) return fail('BAD_ARG');
       me.roomAct = action.act; me.acted = true;
       events.push({ type: 'ROOM_ACTED', userId: uid }); // что выбрал, в событие не кладём: на доске это скрыто
       maybeCloseEarly(s, now, events);
@@ -986,6 +1027,7 @@ function reduce(state, action, now) {
     case 'VOTE': { // устаревшее: A = атаковать, B = прикрыть
       if (!me) return fail('NOT_IN_MATCH');
       if (s.phase !== 'ROOM') return fail('WRONG_PHASE');
+      if (me.sitOut) return fail('DOWNED');
       if (action.choice !== 'A' && action.choice !== 'B') return fail('BAD_ARG');
       me.roomAct = action.choice === 'A' ? 'STRIKE' : 'COVER'; me.acted = true;
       events.push({ type: 'ROOM_ACTED', userId: uid });
@@ -1052,7 +1094,7 @@ function newPlayer(id, name, arch, hpBonusPct = 0) {
   const hp = Math.round(a.hp * (1 + (hpBonusPct || 0)));
   return {
     id, name: cleanName(name, id), arch, preset: DEFAULT_PRESET[arch],
-    hp, maxHp: hp, acted: false, vote: null, roomAct: null, skill: null, skillCd: 0, target: 'BOSS',
+    hp, maxHp: hp, sitOut: false, acted: false, vote: null, roomAct: null, skill: null, skillCd: 0, target: 'BOSS',
     stats: { dmg: 0, bossDmg: 0, healed: 0, taken: 0, downs: 0 },
   };
 }
@@ -1060,7 +1102,7 @@ function newPlayer(id, name, arch, hpBonusPct = 0) {
 function beginPhase(s, phase, step, now) {
   s.phase = phase; s.step = step; s.phaseSeq++;
   s.phaseStartedAt = now; s.deadline = now + phaseMs(s, phase);
-  for (const p of s.players) { p.acted = false; p.vote = null; p.roomAct = null; p.skill = null; p.target = 'BOSS'; }
+  for (const p of s.players) { p.acted = !!p.sitOut; p.vote = null; p.roomAct = null; p.skill = null; p.target = 'BOSS'; }
 }
 
 function openRoom(s, k, now, events) {
@@ -1068,10 +1110,9 @@ function openRoom(s, k, now, events) {
   const pool = SCENES.filter((x) => !s.usedScenes.includes(x.id));
   const sc = arcScene(s.arc, k) ?? rng.pick(pool.length ? pool : SCENES);
   s.usedScenes.push(sc.id);
-  for (const p of s.players) if (p.hp <= 0) p.hp = Math.round(p.maxHp * ROOM_RULES.reviveHpPct);
   s.scene = {
     sceneId: sc.id, source: 'fallback', artTag: sc.artTag, enemy: sc.enemy,
-    title: sc.title, text: sc.text, modifier: sc.modifier, roast: s.scene?.roast ?? null,
+    title: sc.title, text: sc.text, modifier: sc.modifier, acts: sc.acts ?? null, roast: s.scene?.roast ?? null,
     choices: sc.choices.map((id) => ({ id, label: CHOICES[id].label })),
   };
   beginPhase(s, 'ROOM', k, now);
@@ -1089,7 +1130,6 @@ function openBoss(s, round, now, events, intent = null) {
   }
   const intents = Object.keys(BOSS_INTENTS).filter((i) => i !== s.boss.intent);
   s.boss.intent = intent && BOSS_INTENTS[intent] ? intent : rng.pick(intents);
-  for (const p of s.players) if (p.hp <= 0) p.hp = Math.round(p.maxHp * BOSS.reviveHpPct);
   s.boss.adds = ADDS.count(n);
   const it = BOSS_INTENTS[s.boss.intent];
   s.scene = {
@@ -1120,7 +1160,7 @@ function enterIntermission(s, next, now, events) {
   s.pendingGm = null;
   s.phase = 'INTERMISSION'; s.next = next; s.phaseSeq++;
   s.phaseStartedAt = now; s.deadline = now + (MODES[s.mode].pauseMs ?? 10e3);
-  for (const p of s.players) { p.acted = false; p.vote = null; p.roomAct = null; p.skill = null; p.target = 'BOSS'; }
+  for (const p of s.players) { p.acted = !!p.sitOut; p.vote = null; p.roomAct = null; p.skill = null; p.target = 'BOSS'; }
   events.push({ type: 'INTERMISSION', next, phaseSeq: s.phaseSeq });
 }
 
@@ -1167,7 +1207,7 @@ function applyFight(s, result, isBoss) {
 }
 
 /** Действия класса для игрока: id первого действия из реестра, доступного его классу. */
-const roomActionsFor = (arch) => Object.entries(ROOM_ACTIONS).filter(([, a]) => !a.classes || a.classes.includes(arch)).map(([id]) => id);
+const roomActionsFor = (arch, scene = null) => sceneActions(scene?.acts, arch).map((a) => a.id);
 
 const inRange = (n, w) => (w.min == null || n >= w.min) && (w.max == null || n <= w.max);
 
@@ -1178,7 +1218,8 @@ const inRange = (n, w) => (w.min == null || n >= w.min) && (w.max == null || n <
 function collectRoomEffects(picks, scene) {
   const counts = {};
   for (const p of picks) counts[p.act] = (counts[p.act] ?? 0) + 1;
-  const holds = (when) => !when || inRange(counts[when.action] ?? 0, when);
+  const offered = new Set(sceneActions(scene?.acts).map((a) => a.id));
+  const holds = (when) => !when || ((offered.has(when.action) || (counts[when.action] ?? 0) > 0) && inRange(counts[when.action] ?? 0, when));
   const out = {
     enemyHp: 0, taken: 0, dmg: 0, def: {}, heal: 0, reward: 0, cancelModifier: false, firstStrike: false,
     secret: null, contrib: Object.fromEntries(picks.map((p) => [p.userId, []])), global: [],
@@ -1223,8 +1264,8 @@ function collectRoomEffects(picks, scene) {
 function resolveRoom(s, now, events, byDeadline) {
   const rng = makeRng(s);
   const k = s.step;
-  const n = Math.max(1, s.players.length);
-  const picks = s.players.map((p) => ({ userId: p.id, arch: p.arch, act: p.roomAct ?? DEFAULT_ROOM_ACTION, auto: !p.roomAct }));
+  const n = Math.max(1, s.players.filter((p) => !p.sitOut && p.hp > 0).length);
+  const picks = s.players.filter((p) => !p.sitOut).map((p) => ({ userId: p.id, arch: p.arch, act: p.roomAct ?? DEFAULT_ROOM_ACTION, auto: !p.roomAct }));
   const fxr = collectRoomEffects(picks, s.scene);
   const mod = fxr.cancelModifier ? {} : MODIFIERS[s.scene.modifier].effects;
   const roomFx = {
@@ -1244,9 +1285,11 @@ function resolveRoom(s, now, events, byDeadline) {
     rng, ticks: LIMITS.ticksPerFight, partySize: n,
   });
   const fighters = applyFight(s, res, false);
+  const acts = sceneActions(s.scene.acts);
   for (const f of fighters) {
     const pk = picks.find((x) => x.userId === f.user_id);
-    f.act = pk.act; f.act_auto = pk.auto;
+    f.act = pk?.act ?? null; f.act_auto = pk?.auto ?? false;
+    f.act_label = pk ? (acts.find((a) => a.id === pk.act)?.label ?? ROOM_ACTIONS[pk.act]?.label ?? null) : null;
     f.contrib = fxr.contrib[f.user_id] ?? [];
   }
   const outcome = res.won ? 'WIN' : 'LOSS';
@@ -1257,23 +1300,28 @@ function resolveRoom(s, now, events, byDeadline) {
   // для GM и хроники: «маршрут» комнаты одним id из старого набора вариантов
   const has = (a) => picks.some((x) => x.act === a);
   const choiceId = fxr.secret ? 'SNEAK' : has('PICK_LOCK') ? 'LOOT' : has('COVER') ? 'SAFE' : 'RUSH';
+  // «маршрут» в хронике: тайный путь, иначе самое популярное действие комнаты под её названием
+  const tally = {}; for (const x of picks) if (!x.auto) tally[x.act] = (tally[x.act] ?? 0) + 1;
+  const topAct = Object.entries(tally).sort((a, b) => b[1] - a[1])[0]?.[0];
+  const routeLabel = fxr.secret ?? (topAct ? acts.find((a) => a.id === topAct)?.label : null) ?? null;
 
   const report = {
-    phase: 'ROOM', step: k, outcome, choice_id: choiceId, secret: fxr.secret, actions: Object.fromEntries(picks.map((x) => [x.userId, x.act])),
+    phase: 'ROOM', step: k, outcome, choice_id: choiceId, route_label: routeLabel, secret: fxr.secret, actions: Object.fromEntries(picks.map((x) => [x.userId, x.act])),
     global_effects: fxr.global, no_actions: picks.every((x) => x.auto),
     by_deadline: byDeadline, modifier_id: s.scene.modifier, modifier_cancelled: fxr.cancelModifier, scene_id: s.scene.sceneId, boss: null,
     reward_boss_dmg: reward, wiped: res.wiped, fighters,
     enemies: res.enemies.map((e) => ({ key: e.key, name: e.name, hp: e.hp, max_hp: e.maxHp })),
   };
   // Отдых после комнаты
-  for (const p of s.players) {
-    if (p.hp <= 0) p.hp = Math.round(p.maxHp * ROOM_RULES.reviveHpPct);
-    p.hp = Math.min(p.maxHp, p.hp + Math.round(p.maxHp * ROOM_RULES.restHealPct));
-  }
+  const revived = settleDowned(s, ROOM_RULES.reviveHpPct);
+  for (const p of s.players) if (p.hp > 0 && !revived.includes(p.id)) p.hp = Math.min(p.maxHp, p.hp + Math.round(p.maxHp * ROOM_RULES.restHealPct));
+  report.downed_next = s.players.filter((p) => p.sitOut).map((p) => p.id);
+  report.revived = revived;
   record(s, report, res.log, events, 'ROOM_RESOLVED');
+  if (s.players.every((p) => p.hp <= 0)) { finish(s, 'DEFEAT', now, events); return; }
   if (k < (s.rooms ?? LIMITS.rooms)) enterIntermission(s, { phase: 'ROOM', step: k + 1 }, now, events);
   else {
-    for (const p of s.players) p.hp = Math.min(p.maxHp, p.hp + Math.round(p.maxHp * ROOM_RULES.preBossHealPct));
+    for (const p of s.players) if (p.hp > 0) p.hp = Math.min(p.maxHp, p.hp + Math.round(p.maxHp * ROOM_RULES.preBossHealPct));
     enterIntermission(s, { phase: 'BOSS', step: 1 }, now, events);
   }
 }
@@ -1307,10 +1355,27 @@ function resolveBoss(s, now, events, byDeadline) {
     boss: { intent, hp_before: hpBefore, hp_after: b.hp, max_hp: b.maxHp, enraged: b.enraged, adds: b.adds || 0, adds_killed: res.enemies.filter((e) => e.isAdd && e.hp <= 0).length,
       adds_state: res.enemies.filter((e) => e.isAdd).map((e) => ({ hp: Math.max(0, e.hp), max_hp: e.maxHp })) },
   };
+  const revived = killed ? [] : settleDowned(s, BOSS.reviveHpPct);
+  report.downed_next = killed ? [] : s.players.filter((p) => p.sitOut).map((p) => p.id);
+  report.revived = revived;
   record(s, report, res.log, events, 'BOSS_ROUND_RESOLVED');
   if (killed) finish(s, 'VICTORY', now, events);
+  else if (s.players.every((p) => p.hp <= 0)) finish(s, 'DEFEAT', now, events);
   else if (r >= (s.bossRounds ?? LIMITS.bossRounds)) finish(s, 'DEFEAT', now, events);
   else enterIntermission(s, { phase: 'BOSS', step: r + 1 }, now, events);
+}
+
+/**
+ * Павший в раунде пропускает следующий (sitOut, 0 HP) и возвращается после него с reviveHpPct.
+ * Возвращает id воскресших. Если пали все, вызывающий завершает рейд поражением.
+ */
+function settleDowned(s, revivePct) {
+  const revived = [];
+  for (const p of s.players) {
+    if (p.sitOut) { p.sitOut = false; p.hp = Math.max(1, Math.round(p.maxHp * revivePct)); revived.push(p.id); }
+    else if (p.hp <= 0) { p.hp = 0; p.sitOut = true; }
+  }
+  return revived;
 }
 
 function record(s, report, log, events, type) {
@@ -1377,7 +1442,7 @@ function applyGmScene(s, g) {
   sc.title = g.title; sc.text = g.text;
   if (g.sceneId) sc.gmSceneId = g.sceneId;
   if (g.roast) sc.roast = g.roast;
-  const untouched = s.players.every((p) => !p.acted);
+  const untouched = s.players.every((p) => p.sitOut || !p.acted);
   if (untouched) {
     if (g.modifier) sc.modifier = g.modifier;
     if (g.choices) sc.choices = g.choices;
@@ -1429,7 +1494,7 @@ function partyRow(s, p) {
     id: p.id, name: p.name, arch: p.arch, archLabel: a.label, emoji: a.emoji,
     preset: p.preset, presetLabel: pr.label, presetEmoji: pr.emoji,
     hp: p.hp, maxHp: p.maxHp, pct: pct(p.hp, p.maxHp), downed: p.hp <= 0,
-    acted: p.acted, isLeader: p.id === s.leaderId,
+    acted: p.acted, sitOut: !!p.sitOut, isLeader: p.id === s.leaderId,
   };
 }
 
@@ -1461,14 +1526,14 @@ function lastResultView(s) {
     }
   }
   for (const f of r.fighters) {
-    if (f.sat_out) { lines.push(`${ARCHETYPES[f.archetype].emoji} ${name(f.user_id)}: без сознания`); continue; }
+    if (f.sat_out) { lines.push(`${ARCHETYPES[f.archetype].emoji} ${name(f.user_id)}: без сознания${(r.revived ?? []).includes(f.user_id) ? ', встаёт к следующему раунду' : ''}`); continue; }
     const bits = [];
-    if (f.act && ROOM_ACTIONS[f.act]) bits.push(`${ROOM_ACTIONS[f.act].emoji} ${ROOM_ACTIONS[f.act].label}${f.act_auto ? ' (по умолчанию)' : ''}`);
+    if (f.act && ROOM_ACTIONS[f.act]) bits.push(`${ROOM_ACTIONS[f.act].emoji} ${f.act_label ?? ROOM_ACTIONS[f.act].label}${f.act_auto ? ' (по умолчанию)' : ''}`);
     bits.push(`${f.dmg_dealt} урона`);
     if (f.healed) bits.push(`${f.healed} лечения`);
     if (f.skill) { const sk = SKILLS[f.archetype].find((x) => x.id === f.skill); if (sk) bits.push(`${sk.emoji} ${sk.label}`); }
     if (f.countered) bits.push('контр!');
-    if (f.downed) bits.push('без сил');
+    if (f.downed) bits.push((r.downed_next ?? []).includes(f.user_id) ? 'пал и пропустит следующий раунд' : 'без сил');
     lines.push(`${ARCHETYPES[f.archetype].emoji} ${name(f.user_id)}: ${bits.join(', ')}`);
   }
   if (r.phase === 'BOSS' && s.phase === 'SUMMARY' && s.summary?.story?.ending) lines.push(`📖 ${s.summary.story.ending}`);
@@ -1493,11 +1558,11 @@ function buildBoardViewModel(s) {
     header: { title: s.phase === 'INTERMISSION' ? '📜 Итог раунда' : s.phase === 'SUMMARY' ? (s.daily ? `Вылазка дня №${s.daily.no}` : 'Хроника рейда') : showScene ? sc.title : (s.daily ? `Вылазка дня №${s.daily.no}` : 'ThreadRaid'), badge: badgeFor(s) },
     pause: s.phase === 'INTERMISSION' && s.next ? {
       next: s.next.phase === 'ROOM' ? `Комната ${s.next.step} из ${s.rooms ?? LIMITS.rooms}` : `Босс, раунд ${s.next.step} из ${s.bossRounds ?? LIMITS.bossRounds}`,
-      pressed: s.players.filter((p) => p.acted).length, total: s.players.length,
+      pressed: s.players.filter((p) => !p.sitOut && p.acted).length, total: s.players.filter((p) => !p.sitOut).length,
     } : null,
     deadline: s.phase === 'SUMMARY' ? null : { at: s.deadline, soft: s.phase !== 'LOBBY' },
     progress: active || s.phase === 'INTERMISSION'
-      ? { acted: s.players.filter((p) => p.acted).length, total: s.players.length, waitingFor: s.players.filter((p) => !p.acted).map((p) => p.name) }
+      ? { acted: s.players.filter((p) => !p.sitOut && p.acted).length, total: s.players.filter((p) => !p.sitOut).length, waitingFor: s.players.filter((p) => !p.sitOut && !p.acted).map((p) => p.name) }
       : null,
     scene: showScene
       ? { title: sc.title, text: sc.text, artTag: sc.artTag, source: sc.source, voice: sc.voice ?? null, modifier: { id: sc.modifier, icon: MODIFIERS[sc.modifier].icon, label: MODIFIERS[sc.modifier].label, desc: MODIFIERS[sc.modifier].desc } }
@@ -1513,7 +1578,7 @@ function buildBoardViewModel(s) {
       })()
       : null,
     party: s.players.map((p) => partyRow(s, p)),
-    vote: s.phase === 'ROOM' ? { options: roomOptions(), secret: !!(arcSecret(sc.sceneId) ?? SECRET_PATHS[sc.sceneId]) } : null,
+    vote: s.phase === 'ROOM' ? { options: roomOptions(sc.acts), secret: !!(arcSecret(sc.sceneId) ?? SECRET_PATHS[sc.sceneId]) } : null,
     buffs: { bossDmgPct: Math.round(s.buffs.bossDmg * 100), bossHpPct: Math.round(s.buffs.bossHpPct * 100) },
     story: ARCS[s.arc?.id] ? { title: ARCS[s.arc.id].title, hook: ARCS[s.arc.id].hook } : null,
     last: lastResultView(s),
@@ -1526,15 +1591,13 @@ function buildBoardViewModel(s) {
   return vm;
 }
 
-/** Что можно делать в комнате (общий список для доски; классовые действия одной строкой). */
-function roomOptions() {
-  const common = Object.entries(ROOM_ACTIONS).filter(([, a]) => !a.classes).map(([id, a]) => ({ key: a.emoji, id, label: a.label, hint: a.hint, votes: 0 }));
-  const cls = Object.values(ARCHETYPES).map((x) => x.label);
-  const special = Object.entries(ROOM_ACTIONS).filter(([, a]) => a.classes).map(([, a]) => `${ARCHETYPES[a.classes[0]].label}: ${a.label.toLowerCase()}`);
-  return [...common, { key: '✨', id: 'CLASS', label: 'Приём класса', hint: special.join(', '), votes: 0 }].slice(0, 3 + (cls.length ? 1 : 0));
+/** Что можно делать в комнате: общие действия под названиями сцены, классовые одной строкой. */
+function roomOptions(acts) {
+  const all = sceneActions(acts);
+  const common = all.filter((a) => !a.classes).map((a) => ({ key: a.emoji, id: a.id, label: a.label, hint: a.hint, votes: 0 }));
+  const special = all.filter((a) => a.classes).map((a) => `${ARCHETYPES[a.classes[0]].label}: ${a.label.toLowerCase()}`);
+  return special.length ? [...common, { key: '✨', id: 'CLASS', label: 'Приём класса', hint: special.join(', '), votes: 0 }] : common;
 }
-
-const roomActionsForArch = (arch) => Object.entries(ROOM_ACTIONS).filter(([, a]) => !a.classes || a.classes.includes(arch)).map(([id]) => id);
 
 function boardButtons(s) {
   const b = (text, cmd, arg) => ({ text, data: encodeButton(s, cmd, arg) });
@@ -1588,8 +1651,11 @@ function buildPersonalViewModel(s, userId) {
   const curSkill = skills.find((x) => x.id === me.skill) ?? null;
   if (s.phase === 'ROOM') {
     lines.push('', 'Что делаешь в комнате? Исход складывается из выбора всех, кто сходил:');
-    for (const id of roomActionsForArch(me.arch)) lines.push(`${ROOM_ACTIONS[id].emoji} ${ROOM_ACTIONS[id].label}: ${ROOM_ACTIONS[id].hint}`);
-    lines.push(me.roomAct ? `Ты выбрал: ${ROOM_ACTIONS[me.roomAct].emoji} ${ROOM_ACTIONS[me.roomAct].label} (можно поменять до закрытия)` : 'Не выберешь, и отряд посчитает, что ты атакуешь.');
+    const mine = sceneActions(s.scene?.acts, me.arch);
+    for (const a of mine) lines.push(`${a.emoji} ${a.label}: ${a.hint}`);
+    const chosen = mine.find((a) => a.id === me.roomAct);
+    const dflt = mine.find((a) => a.id === DEFAULT_ROOM_ACTION);
+    lines.push(chosen ? `Ты выбрал: ${chosen.emoji} ${chosen.label} (можно поменять до закрытия)` : `Не выберешь, и отряд посчитает, что ты решил так: ${dflt ? dflt.label.toLowerCase() : 'атаковать'}.`);
   }
   if (s.phase === 'BOSS') {
     if (s.boss?.intent) lines.push('', `💀 ${BOSS_INTENTS[s.boss.intent].omen}`);
@@ -1605,7 +1671,7 @@ function buildPersonalViewModel(s, userId) {
     buttons.push(Object.values(PRESETS).map((p) => b(`${p.code === cur.code ? '● ' : ''}${p.emoji} ${p.label}`, 'P', p.code)));
   }
   if (s.phase === 'ROOM') {
-    buttons.push(roomActionsForArch(me.arch).map((id) => b(`${me.roomAct === id ? '● ' : ''}${ROOM_ACTIONS[id].emoji} ${ROOM_ACTIONS[id].label}`, 'O', id)));
+    buttons.push(sceneActions(s.scene?.acts, me.arch).map((a) => b(`${me.roomAct === a.id ? '● ' : ''}${a.emoji} ${a.label}`, 'O', a.id)));
   }
   if (s.phase === 'BOSS') {
     buttons.push([
@@ -1669,11 +1735,20 @@ function bar(percent, width = 10) {
   return '▰'.repeat(full) + '▱'.repeat(width - full);
 }
 
-/** Время дедлайна текстом «до 16:30». tzOffsetMin — смещение часового пояса чата (по умолчанию МСК). */
-function formatDeadline(at, tzOffsetMin = 180) {
-  const d = new Date(at + tzOffsetMin * 60e3);
-  const hh = String(d.getUTCHours()).padStart(2, '0');
-  const mm = String(d.getUTCMinutes()).padStart(2, '0');
+/** Время дедлайна текстом «до 16:30». tz — IANA-пояс чата (приоритетнее), иначе tzOffsetMin (по умолчанию МСК). */
+function formatDeadline(at, tzOffsetMin = 180, tz = null) {
+  let hh; let mm;
+  if (tz) {
+    try {
+      const parts = new Intl.DateTimeFormat('en-GB', { timeZone: tz, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(new Date(at));
+      hh = parts.find((x) => x.type === 'hour').value; mm = parts.find((x) => x.type === 'minute').value;
+    } catch { tz = null; }
+  }
+  if (!tz) {
+    const d = new Date(at + tzOffsetMin * 60e3);
+    hh = String(d.getUTCHours()).padStart(2, '0');
+    mm = String(d.getUTCMinutes()).padStart(2, '0');
+  }
   return `до ${hh}:${mm}`;
 }
 
@@ -1688,12 +1763,13 @@ function renderBoardHtml(vm, opts = {}) {
   // итог раунда уходит отдельной карточкой (см. phaseBanner в bot.js); на доске остаётся кнопка «📜 Итог»
   if (vm.last && (vm.phase === 'SUMMARY' || vm.phase === 'INTERMISSION')) {
     const roast = vm.roast ? `\n🎙 ${vm.voice === 'llm' ? '<b>Мастер:</b> ' : ''}<i>${esc(vm.roast)}</i>` : '';
-    L.push(`<blockquote expandable><b>📜 ${esc(vm.last.title)}</b>\n${vm.last.lines.map(esc).join('\n')}${roast}</blockquote>`);
+    const inBreak = vm.phase === 'INTERMISSION'; // заголовок итога в перерыве уже в шапке доски
+    L.push(`<blockquote${inBreak ? '' : ' expandable'}>${inBreak ? '' : `<b>📜 ${esc(vm.last.title)}</b>\n`}${vm.last.lines.map(esc).join('\n')}${roast}</blockquote>`);
   }
-  L.push(`<b>${esc(vm.header.title)}</b>`);
+  L.push(`<b>${esc(vm.phase === 'INTERMISSION' && vm.last ? `📜 ${vm.last.title}` : vm.header.title)}</b>`);
   if (vm.story && (vm.phase === 'LOBBY' || (vm.phase === 'ROOM' && vm.step === 1 && !vm.last))) L.push(`📖 <b>${esc(vm.story.title)}</b>: ${esc(vm.story.hook)}`);
   if (vm.scene && vm.phase !== 'SUMMARY') {
-    L.push(`${vm.scene.voice === 'llm' ? '🎙 <b>Мастер:</b> ' : ''}<i>${esc(vm.scene.text)}</i>`);
+    L.push(`<i>${esc(vm.scene.text)}</i>`);
     if (vm.scene.modifier.id !== 'MOD_NONE') L.push(`${vm.scene.modifier.icon ?? '🌀'} <b>${esc(vm.scene.modifier.label)}</b>: ${esc(vm.scene.modifier.desc)}`);
   }
   if (vm.boss) {
@@ -1705,7 +1781,7 @@ function renderBoardHtml(vm, opts = {}) {
   L.push('');
   if (!vm.party.length) L.push('<i>Отряд пуст. Выбери класс, чтобы вступить.</i>');
   for (const p of vm.party) {
-    const mark = vm.progress ? (p.acted ? '✅' : '⌛') : '';
+    const mark = vm.progress ? (p.sitOut ? '💤' : p.acted ? '✅' : '⌛') : '';
     L.push(`${p.emoji} ${esc(p.name)}${p.isLeader ? ' 👑' : ''} ${bar(p.pct, 8)} ${p.hp}/${p.maxHp} · ${p.presetEmoji} ${esc(p.presetLabel)} ${mark}`.trim());
   }
   if (vm.phase === 'LOBBY') L.push(`<i>Мест: ${vm.slots.used}/${vm.slots.max}. Лидер жмёт «Старт».</i>`);
@@ -1730,7 +1806,7 @@ function renderBoardHtml(vm, opts = {}) {
     });
   }
   const sys = [esc(vm.header.badge)];
-  if (vm.deadline) sys.push(`⏳ ${formatDeadline(vm.deadline.at, opts.tzOffsetMin)}${vm.deadline.soft ? ' или когда сходят все' : ''}`);
+  if (vm.deadline) sys.push(`⏳ ${formatDeadline(vm.deadline.at, opts.tzOffsetMin, opts.tz)}${vm.deadline.soft ? ' или когда сходят все' : ''}`);
   L.push('', `<i>${sys.join(' · ')}</i>`);
   return {
     text: L.join('\n'),
@@ -1742,7 +1818,7 @@ function renderBoardHtml(vm, opts = {}) {
 /** Короткая подпись для виджета: текстовый минимум для старых клиентов + тексты GM. */
 function renderWidgetCaption(vm, opts = {}) {
   const parts = [`${vm.header.title} · ${vm.header.badge}`];
-  if (vm.deadline) parts.push(`⏳ ${formatDeadline(vm.deadline.at, opts.tzOffsetMin)}`);
+  if (vm.deadline) parts.push(`⏳ ${formatDeadline(vm.deadline.at, opts.tzOffsetMin, opts.tz)}`);
   if (vm.scene) parts.push(vm.scene.text);
   if (vm.roast) parts.push(`🎙 ${vm.roast}`);
   return parts.join('\n').slice(0, 1024);

@@ -1,6 +1,6 @@
 // Слой представления. Движок ничего не знает о Telegram: отсюда выходит BoardViewModel,
 // а рендереры (rich-сообщение, HTML-виджет, простой текст) превращают его в конкретный формат.
-import { ARCHETYPES, PRESETS, MODIFIERS, CHOICES, BOSS_INTENTS, LIMITS, SKILLS, TARGETS, ADDS, ROOM_ACTIONS, SECRET_PATHS } from './content.js';
+import { ARCHETYPES, PRESETS, MODIFIERS, CHOICES, BOSS_INTENTS, LIMITS, SKILLS, TARGETS, ADDS, ROOM_ACTIONS, DEFAULT_ROOM_ACTION, SECRET_PATHS, sceneActions } from './content.js';
 import { arcSecret, arcOmen, beatLine, ARCS } from './arcs.js';
 import { encodeButton, utf8Bytes } from './protocol.js';
 
@@ -23,7 +23,7 @@ function partyRow(s, p) {
     id: p.id, name: p.name, arch: p.arch, archLabel: a.label, emoji: a.emoji,
     preset: p.preset, presetLabel: pr.label, presetEmoji: pr.emoji,
     hp: p.hp, maxHp: p.maxHp, pct: pct(p.hp, p.maxHp), downed: p.hp <= 0,
-    acted: p.acted, isLeader: p.id === s.leaderId,
+    acted: p.acted, sitOut: !!p.sitOut, isLeader: p.id === s.leaderId,
   };
 }
 
@@ -55,14 +55,14 @@ function lastResultView(s) {
     }
   }
   for (const f of r.fighters) {
-    if (f.sat_out) { lines.push(`${ARCHETYPES[f.archetype].emoji} ${name(f.user_id)}: без сознания`); continue; }
+    if (f.sat_out) { lines.push(`${ARCHETYPES[f.archetype].emoji} ${name(f.user_id)}: без сознания${(r.revived ?? []).includes(f.user_id) ? ', встаёт к следующему раунду' : ''}`); continue; }
     const bits = [];
-    if (f.act && ROOM_ACTIONS[f.act]) bits.push(`${ROOM_ACTIONS[f.act].emoji} ${ROOM_ACTIONS[f.act].label}${f.act_auto ? ' (по умолчанию)' : ''}`);
+    if (f.act && ROOM_ACTIONS[f.act]) bits.push(`${ROOM_ACTIONS[f.act].emoji} ${f.act_label ?? ROOM_ACTIONS[f.act].label}${f.act_auto ? ' (по умолчанию)' : ''}`);
     bits.push(`${f.dmg_dealt} урона`);
     if (f.healed) bits.push(`${f.healed} лечения`);
     if (f.skill) { const sk = SKILLS[f.archetype].find((x) => x.id === f.skill); if (sk) bits.push(`${sk.emoji} ${sk.label}`); }
     if (f.countered) bits.push('контр!');
-    if (f.downed) bits.push('без сил');
+    if (f.downed) bits.push((r.downed_next ?? []).includes(f.user_id) ? 'пал и пропустит следующий раунд' : 'без сил');
     lines.push(`${ARCHETYPES[f.archetype].emoji} ${name(f.user_id)}: ${bits.join(', ')}`);
   }
   if (r.phase === 'BOSS' && s.phase === 'SUMMARY' && s.summary?.story?.ending) lines.push(`📖 ${s.summary.story.ending}`);
@@ -87,11 +87,11 @@ export function buildBoardViewModel(s) {
     header: { title: s.phase === 'INTERMISSION' ? '📜 Итог раунда' : s.phase === 'SUMMARY' ? (s.daily ? `Вылазка дня №${s.daily.no}` : 'Хроника рейда') : showScene ? sc.title : (s.daily ? `Вылазка дня №${s.daily.no}` : 'ThreadRaid'), badge: badgeFor(s) },
     pause: s.phase === 'INTERMISSION' && s.next ? {
       next: s.next.phase === 'ROOM' ? `Комната ${s.next.step} из ${s.rooms ?? LIMITS.rooms}` : `Босс, раунд ${s.next.step} из ${s.bossRounds ?? LIMITS.bossRounds}`,
-      pressed: s.players.filter((p) => p.acted).length, total: s.players.length,
+      pressed: s.players.filter((p) => !p.sitOut && p.acted).length, total: s.players.filter((p) => !p.sitOut).length,
     } : null,
     deadline: s.phase === 'SUMMARY' ? null : { at: s.deadline, soft: s.phase !== 'LOBBY' },
     progress: active || s.phase === 'INTERMISSION'
-      ? { acted: s.players.filter((p) => p.acted).length, total: s.players.length, waitingFor: s.players.filter((p) => !p.acted).map((p) => p.name) }
+      ? { acted: s.players.filter((p) => !p.sitOut && p.acted).length, total: s.players.filter((p) => !p.sitOut).length, waitingFor: s.players.filter((p) => !p.sitOut && !p.acted).map((p) => p.name) }
       : null,
     scene: showScene
       ? { title: sc.title, text: sc.text, artTag: sc.artTag, source: sc.source, voice: sc.voice ?? null, modifier: { id: sc.modifier, icon: MODIFIERS[sc.modifier].icon, label: MODIFIERS[sc.modifier].label, desc: MODIFIERS[sc.modifier].desc } }
@@ -107,7 +107,7 @@ export function buildBoardViewModel(s) {
       })()
       : null,
     party: s.players.map((p) => partyRow(s, p)),
-    vote: s.phase === 'ROOM' ? { options: roomOptions(), secret: !!(arcSecret(sc.sceneId) ?? SECRET_PATHS[sc.sceneId]) } : null,
+    vote: s.phase === 'ROOM' ? { options: roomOptions(sc.acts), secret: !!(arcSecret(sc.sceneId) ?? SECRET_PATHS[sc.sceneId]) } : null,
     buffs: { bossDmgPct: Math.round(s.buffs.bossDmg * 100), bossHpPct: Math.round(s.buffs.bossHpPct * 100) },
     story: ARCS[s.arc?.id] ? { title: ARCS[s.arc.id].title, hook: ARCS[s.arc.id].hook } : null,
     last: lastResultView(s),
@@ -120,15 +120,13 @@ export function buildBoardViewModel(s) {
   return vm;
 }
 
-/** Что можно делать в комнате (общий список для доски; классовые действия одной строкой). */
-function roomOptions() {
-  const common = Object.entries(ROOM_ACTIONS).filter(([, a]) => !a.classes).map(([id, a]) => ({ key: a.emoji, id, label: a.label, hint: a.hint, votes: 0 }));
-  const cls = Object.values(ARCHETYPES).map((x) => x.label);
-  const special = Object.entries(ROOM_ACTIONS).filter(([, a]) => a.classes).map(([, a]) => `${ARCHETYPES[a.classes[0]].label}: ${a.label.toLowerCase()}`);
-  return [...common, { key: '✨', id: 'CLASS', label: 'Приём класса', hint: special.join(', '), votes: 0 }].slice(0, 3 + (cls.length ? 1 : 0));
+/** Что можно делать в комнате: общие действия под названиями сцены, классовые одной строкой. */
+function roomOptions(acts) {
+  const all = sceneActions(acts);
+  const common = all.filter((a) => !a.classes).map((a) => ({ key: a.emoji, id: a.id, label: a.label, hint: a.hint, votes: 0 }));
+  const special = all.filter((a) => a.classes).map((a) => `${ARCHETYPES[a.classes[0]].label}: ${a.label.toLowerCase()}`);
+  return special.length ? [...common, { key: '✨', id: 'CLASS', label: 'Приём класса', hint: special.join(', '), votes: 0 }] : common;
 }
-
-const roomActionsForArch = (arch) => Object.entries(ROOM_ACTIONS).filter(([, a]) => !a.classes || a.classes.includes(arch)).map(([id]) => id);
 
 function boardButtons(s) {
   const b = (text, cmd, arg) => ({ text, data: encodeButton(s, cmd, arg) });
@@ -182,8 +180,11 @@ export function buildPersonalViewModel(s, userId) {
   const curSkill = skills.find((x) => x.id === me.skill) ?? null;
   if (s.phase === 'ROOM') {
     lines.push('', 'Что делаешь в комнате? Исход складывается из выбора всех, кто сходил:');
-    for (const id of roomActionsForArch(me.arch)) lines.push(`${ROOM_ACTIONS[id].emoji} ${ROOM_ACTIONS[id].label}: ${ROOM_ACTIONS[id].hint}`);
-    lines.push(me.roomAct ? `Ты выбрал: ${ROOM_ACTIONS[me.roomAct].emoji} ${ROOM_ACTIONS[me.roomAct].label} (можно поменять до закрытия)` : 'Не выберешь, и отряд посчитает, что ты атакуешь.');
+    const mine = sceneActions(s.scene?.acts, me.arch);
+    for (const a of mine) lines.push(`${a.emoji} ${a.label}: ${a.hint}`);
+    const chosen = mine.find((a) => a.id === me.roomAct);
+    const dflt = mine.find((a) => a.id === DEFAULT_ROOM_ACTION);
+    lines.push(chosen ? `Ты выбрал: ${chosen.emoji} ${chosen.label} (можно поменять до закрытия)` : `Не выберешь, и отряд посчитает, что ты решил так: ${dflt ? dflt.label.toLowerCase() : 'атаковать'}.`);
   }
   if (s.phase === 'BOSS') {
     if (s.boss?.intent) lines.push('', `💀 ${BOSS_INTENTS[s.boss.intent].omen}`);
@@ -199,7 +200,7 @@ export function buildPersonalViewModel(s, userId) {
     buttons.push(Object.values(PRESETS).map((p) => b(`${p.code === cur.code ? '● ' : ''}${p.emoji} ${p.label}`, 'P', p.code)));
   }
   if (s.phase === 'ROOM') {
-    buttons.push(roomActionsForArch(me.arch).map((id) => b(`${me.roomAct === id ? '● ' : ''}${ROOM_ACTIONS[id].emoji} ${ROOM_ACTIONS[id].label}`, 'O', id)));
+    buttons.push(sceneActions(s.scene?.acts, me.arch).map((a) => b(`${me.roomAct === a.id ? '● ' : ''}${a.emoji} ${a.label}`, 'O', a.id)));
   }
   if (s.phase === 'BOSS') {
     buttons.push([
