@@ -2,6 +2,7 @@
 // Без зависимостей. fetch передаётся снаружи (в Telegram Serverless это fetch из 'sdk').
 // Ничего не бросает наружу: при любой ошибке возвращает сцену из запасного пула.
 
+import { callLLM, callClaude } from './llm.js';
 import { LIMITS, MODIFIERS, CHOICES, BOSS_INTENTS, DEFAULT_BOSS_NAME } from './catalog.js';
 import { FALLBACK_SCENES, ROAST_TEMPLATES, CHRONICLE_TEMPLATES, EPILOGUE_TEMPLATES } from './content.js';
 import { SYSTEM_PROMPT, SCENE_SCHEMA, EPILOGUE_SYSTEM_PROMPT, EPILOGUE_SCHEMA } from './prompt.js';
@@ -9,14 +10,7 @@ import {
   hash32, pick, clean, fit, isRussian, isOffensive, normalizeTokens, tokensIn, utf8Bytes,
 } from './validate.js';
 
-export const GM_DEFAULTS = Object.freeze({
-  model: 'claude-haiku-5-5',
-  timeoutMs: 3000,
-  maxTokens: 600,
-  effort: 'low',
-  apiVersion: '2026-10-21',
-  baseUrl: 'https://api.anthropic.com',
-});
+export { GM_DEFAULTS } from './llm.js';
 
 const TOKENS = ['p1', 'p2', 'p3', 'p4'];
 const pct = (hp, max) => (max > 0 ? Math.max(0, Math.round((100 * hp) / max)) : 0);
@@ -238,58 +232,8 @@ export function validateScene(raw, req) {
   };
 }
 
-// ---------------------------------------------------------------------------
-// Вызов Claude API (raw HTTP: в Serverless нет npm, SDK не подключить).
-// ---------------------------------------------------------------------------
-export async function callClaude({ fetch: fetchFn, apiKey, system, schema, input, model, timeoutMs, maxTokens, effort, apiVersion, baseUrl } = {}) {
-  const o = { ...GM_DEFAULTS, ...Object.fromEntries(Object.entries({ model, timeoutMs, maxTokens, effort, apiVersion, baseUrl }).filter(([, v]) => v !== undefined)) };
-  const started = Date.now();
-  const doFetch = fetchFn || (typeof fetch === 'function' ? fetch : null);
-  if (!doFetch) return { ok: false, error: 'no_fetch', ms: 0 };
-  if (!apiKey) return { ok: false, error: 'no_api_key', ms: 0 };
-
-  const controller = typeof AbortController === 'function' ? new AbortController() : null;
-  let timer = null;
-  const timeout = new Promise((resolve) => {
-    if (typeof setTimeout === 'function') {
-      timer = setTimeout(() => { if (controller) controller.abort(); resolve({ ok: false, error: 'timeout' }); }, o.timeoutMs);
-    }
-  });
-
-  const body = {
-    model: o.model,
-    max_tokens: o.maxTokens,
-    system,
-    thinking: { type: 'disabled' }, // ради скорости; у Haiku 5.5 допустимо при effort ≤ high
-    output_config: { effort: o.effort, format: { type: 'json_schema', schema } },
-    messages: [{ role: 'user', content: JSON.stringify(input) }],
-  };
-
-  const request = (async () => {
-    try {
-      const res = await doFetch(o.baseUrl.replace(/\/$/, '') + '/v1/messages', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', 'x-api-key': apiKey, 'anthropic-version': o.apiVersion },
-        body: JSON.stringify(body),
-        ...(controller ? { signal: controller.signal } : {}),
-      });
-      const raw = typeof res.text === 'function' ? await res.text() : JSON.stringify(await res.json());
-      if (!res.ok) return { ok: false, error: `http_${res.status}`, detail: raw.slice(0, 300) };
-      const data = JSON.parse(raw);
-      if (data.stop_reason === 'refusal') return { ok: false, error: 'refusal' };
-      if (data.stop_reason === 'max_tokens') return { ok: false, error: 'max_tokens' };
-      const block = (data.content || []).find((b) => b.type === 'text');
-      if (!block) return { ok: false, error: 'no_text' };
-      return { ok: true, data: JSON.parse(block.text), usage: data.usage };
-    } catch (e) {
-      return { ok: false, error: e && e.name === 'AbortError' ? 'timeout' : 'exception', detail: String(e && e.message || e).slice(0, 200) };
-    }
-  })();
-
-  const result = await Promise.race([request, timeout]);
-  if (timer !== null && typeof clearTimeout === 'function') clearTimeout(timer);
-  return { ...result, ms: Date.now() - started };
-}
+// Вызов LLM вынесен в llm.js (провайдер выбирается через .env: GM_PROVIDER).
+export { callClaude, callLLM };
 
 // ---------------------------------------------------------------------------
 // Главная точка входа для сцены. Никогда не бросает.
@@ -300,7 +244,7 @@ export async function getGMScene(req, opts = {}) {
   let result = { ok: false, error: 'disabled', ms: 0 };
   if (!opts.disabled) {
     try {
-      result = await callClaude({ ...opts, system: SYSTEM_PROMPT, schema: SCENE_SCHEMA, input: req.input });
+      result = await callLLM({ ...opts, system: SYSTEM_PROMPT, schema: SCENE_SCHEMA, input: req.input });
     } catch (e) {
       result = { ok: false, error: 'exception', ms: 0 };
     }
@@ -308,12 +252,12 @@ export async function getGMScene(req, opts = {}) {
   let out;
   if (result.ok) {
     const { scene, repairs } = validateScene(result.data, req);
-    out = { scene, source: repairs.length ? 'llm_repaired' : 'llm', repairs, ms: result.ms, usage: result.usage };
+    out = { scene, source: repairs.length ? 'llm_repaired' : 'llm', repairs, ms: result.ms, usage: result.usage, provider: result.provider, model: result.model };
   } else {
     out = { scene: fallbackScene(req), source: 'fallback', error: result.error, detail: result.detail, repairs: [], ms: result.ms };
   }
   if (typeof opts.log === 'function') {
-    try { opts.log({ event: 'gm_scene', source: out.source, error: out.error, repairs: out.repairs, ms: out.ms }); } catch (_) { /* логгер не должен ронять игру */ }
+    try { opts.log({ event: 'gm_scene', provider: out.provider, model: out.model, usage: out.usage, source: out.source, error: out.error, repairs: out.repairs, ms: out.ms }); } catch (_) { /* логгер не должен ронять игру */ }
   }
   return out;
 }
@@ -343,7 +287,7 @@ export function toEngineAction(result, req, names, phaseSeq) {
       roast: fit(substituteNames(s.roast, req.tokens, names), LIMITS.roast),
       choices: (s.choices || []).map((c) => ({ id: c.id, label: fit(c.label, LIMITS.label) })),
     },
-    meta: { source: result.source, error: result.error, repairs: result.repairs, ms: result.ms },
+    meta: { source: result.source, provider: result.provider, model: result.model, usage: result.usage, error: result.error, repairs: result.repairs, ms: result.ms },
   };
 }
 
@@ -358,7 +302,7 @@ export async function getGMAction(report, ctx, opts = {}) {
 // (затем кэш на 24 ч). Вызывать при создании лобби, результат не важен.
 export async function warmupGM(opts = {}) {
   const req = buildGMInput(null, { next: { phase: 'ROOM', step: 1 }, party: [{ user_id: 'w', archetype: 'GUARD', preset: 'DEFEND', hp: 100, max_hp: 100 }], match_id: 'warmup' });
-  return callClaude({ ...opts, timeoutMs: opts.timeoutMs || 15000, system: SYSTEM_PROMPT, schema: SCENE_SCHEMA, input: req.input });
+  return callLLM({ ...opts, timeoutMs: opts.timeoutMs || 15000, system: SYSTEM_PROMPT, schema: SCENE_SCHEMA, input: req.input });
 }
 
 // ---------------------------------------------------------------------------
@@ -435,7 +379,7 @@ export async function getEpilogue(reports, ctx = {}, opts = {}) {
   };
   const fallback = pick(EPILOGUE_TEMPLATES[outcome] || EPILOGUE_TEMPLATES.LOSS, (ctx.match_id || 'm') + ':summary', 'epi');
   if (opts.disabled) return { epilogue: fallback, source: 'fallback' };
-  const res = await callClaude({ ...opts, system: EPILOGUE_SYSTEM_PROMPT, schema: EPILOGUE_SCHEMA, input });
+  const res = await callLLM({ ...opts, system: EPILOGUE_SYSTEM_PROMPT, schema: EPILOGUE_SCHEMA, input });
   if (!res.ok) return { epilogue: fallback, source: 'fallback', error: res.error };
   const known = new Set(Object.keys(tokens));
   const ok = (v, limit) => {
