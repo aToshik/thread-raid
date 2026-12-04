@@ -9,7 +9,7 @@ import { simulateFight } from './combat.js';
 import {
   SCHEMA_VERSION, ENGINE_VERSION, MODES, LIMITS, ARCHETYPES, PRESETS, DEFAULT_PRESET,
   MODIFIERS, CHOICES, ENEMIES, ROOM_SCALE, ROOM_RULES, SCENES, BOSS, BOSS_INTENTS, ROASTS,
-  SKILLS, SKILL_COOLDOWN_ROUNDS, SKILL_NONE, TARGETS, ADDS, ROOM_ACTIONS, DEFAULT_ROOM_ACTION, SECRET_PATHS, ROOM_GLOBAL_EFFECTS, ROOM_REWARD, sceneActions,
+  SKILLS, SKILL_COOLDOWN_ROUNDS, addsHpOf, SKILL_NONE, TARGETS, ADDS, ROOM_ACTIONS, DEFAULT_ROOM_ACTION, SECRET_PATHS, ROOM_GLOBAL_EFFECTS, ROOM_REWARD, sceneActions,
 } from './content.js';
 
 export const PHASES = ['LOBBY', 'ROOM', 'BOSS', 'INTERMISSION', 'SUMMARY'];
@@ -308,7 +308,8 @@ function openBoss(s, round, now, events, intent = null) {
   }
   const intents = Object.keys(BOSS_INTENTS).filter((i) => i !== s.boss.intent);
   s.boss.intent = intent && BOSS_INTENTS[intent] ? intent : rng.pick(intents);
-  s.boss.adds = ADDS.count(n);
+  // HP слуг живёт в state между раундами: павшие не воскресают, раненые остаются ранеными
+  if (!Array.isArray(s.boss.addsHp)) { s.boss.adds = ADDS.count(n); s.boss.addsHp = Array.from({ length: s.boss.adds }, () => ADDS.hp); }
   const it = BOSS_INTENTS[s.boss.intent];
   s.scene = {
     sceneId: `BOSS_${s.boss.intent}`, source: 'fallback', artTag: 'boss', enemy: null,
@@ -514,7 +515,7 @@ function resolveBoss(s, now, events, byDeadline) {
     heroes: heroesFromPlayers(s),
     enemies: [
       { key: 'BOSS', name: b.name, hp: b.hp, maxHp: b.maxHp, atk: b.atk, def: b.def, isBoss: true, enraged: b.enraged },
-      ...Array.from({ length: b.adds || 0 }, (_, i) => ({ key: `ADD${i + 1}`, name: b.addsName ?? ADDS.name, hp: ADDS.hp, maxHp: ADDS.hp, atk: ADDS.atk, def: ADDS.def, isAdd: true })),
+      ...addsHpOf(b).flatMap((hp, i) => (hp > 0 ? [{ key: `ADD${i + 1}`, name: b.addsName ?? ADDS.name, hp, maxHp: ADDS.hp, atk: ADDS.atk, def: ADDS.def, isAdd: true }] : [])),
     ],
     effects: [MODIFIERS[s.scene.modifier].effects, { dmg_mult: { ALL: 1 + s.buffs.bossDmg } }],
     rng, ticks: LIMITS.ticksPerFight, intent, partySize: s.players.length,
@@ -525,13 +526,14 @@ function resolveBoss(s, now, events, byDeadline) {
     const used = p.skill && res.heroes.some((h) => h.id === p.id);
     p.skillCd = used ? SKILL_COOLDOWN_ROUNDS : Math.max(0, p.skillCd - 1);
   }
+  b.addsHp = addsHpOf(b).map((hp, i) => Math.max(0, res.enemies.find((e) => e.key === `ADD${i + 1}`)?.hp ?? hp));
   b.hp = res.enemies[0].hp; b.enraged = res.enemies[0].enraged || false;
   const killed = b.hp <= 0;
   const report = {
     phase: 'BOSS', step: r, outcome: killed ? 'WIN' : 'LOSS', choice_id: null, by_deadline: byDeadline,
     modifier_id: s.scene.modifier, scene_id: s.scene.sceneId, wiped: res.wiped, fighters,
-    boss: { intent, hp_before: hpBefore, hp_after: b.hp, max_hp: b.maxHp, enraged: b.enraged, adds: b.adds || 0, adds_killed: res.enemies.filter((e) => e.isAdd && e.hp <= 0).length,
-      adds_state: res.enemies.filter((e) => e.isAdd).map((e) => ({ hp: Math.max(0, e.hp), max_hp: e.maxHp })) },
+    boss: { intent, hp_before: hpBefore, hp_after: b.hp, max_hp: b.maxHp, enraged: b.enraged, adds: b.adds || 0, adds_killed: b.addsHp.filter((hp) => hp <= 0).length,
+      adds_state: b.addsHp.map((hp) => ({ hp, max_hp: ADDS.hp })) },
   };
   const revived = killed ? [] : settleDowned(s, BOSS.reviveHpPct);
   report.downed_next = killed ? [] : s.players.filter((p) => p.sitOut).map((p) => p.id);

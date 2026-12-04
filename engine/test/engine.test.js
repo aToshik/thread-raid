@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   createMatch, reduce, checkDeadlines, nextDeadline, buildBoardViewModel, buildPersonalViewModel,
-  toWidgetData, renderBoardHtml, buttonToAction, utf8Bytes, encodeButton, decodeButton, MAX_BYTES, content,
+  toWidgetData, WIDGET_ENUMS, renderBoardHtml, buttonToAction, utf8Bytes, encodeButton, decodeButton, MAX_BYTES, content,
 } from '../src/index.js';
 import { simulateFight } from '../src/combat.js';
 import { makeRng } from '../src/rng.js';
@@ -517,6 +517,36 @@ test('отчёт босса показывает HP слуг, доска их HP
   assert.equal(rep.boss.adds_state.length, rep.boss.adds);
   const lines = buildBoardViewModel(s).last?.lines.join('\n') ?? '';
   assert.match(lines, /Слуги пали|Слуг срублено/);
+});
+
+test('HP слуг хранится в state между раундами и уходит в виджет (a), павшие не воскресают', () => {
+  let s = act(lobby(2), { type: 'START', userId: '101' }).state;
+  let t = 0;
+  while (s.phase !== 'BOSS') { t += 1000; for (const u of ['101', '102']) s = reduce(s, { type: 'ROOM_ACT', userId: u, act: 'STRIKE' }, t).state; }
+  assert.deepEqual(s.boss.addsHp, Array(s.boss.adds).fill(content.ADDS.hp));
+  assert.deepEqual(JSON.parse(toWidgetData(s)).a, s.boss.addsHp);
+  for (const u of ['101', '102']) s = reduce(s, { type: 'READY', userId: u }, t + 1).state;
+  const rep = s.history.find((r) => r.phase === 'BOSS');
+  assert.deepEqual(s.boss.addsHp, rep.boss.adds_state.map((a) => a.hp), 'state совпадает с отчётом');
+  assert.ok(s.boss.addsHp.every((hp) => hp >= 0 && hp <= content.ADDS.hp));
+  if (s.phase === 'BOSS') {
+    const before = [...s.boss.addsHp];
+    assert.deepEqual(JSON.parse(toWidgetData(s)).a, before);
+    const next = JSON.parse(JSON.stringify(s)); next.boss.addsHp = next.boss.addsHp.map(() => 0);
+    assert.equal(buildBoardViewModel(next).boss.adds, null, 'все слуги пали: щита на доске нет');
+  }
+});
+
+test('toWidgetData: приём/откат/цель героя и враг комнаты лежат в данных движка', () => {
+  let s = act(lobby(2), { type: 'START', userId: '101' }).state;
+  let d = JSON.parse(toWidgetData(s));
+  assert.ok(d.h.every((row) => row.length === 8));
+  assert.equal(d.e.length, 2);
+  assert.ok(content.ENEMIES[WIDGET_ENUMS.enemies[d.e[0]]].emoji);
+  assert.equal(d.e[1], 2);
+  s = JSON.parse(JSON.stringify(s)); s.players[0].skill = content.SKILLS[s.players[0].arch][1].id; s.players[0].skillCd = 1; s.players[0].target = 'ADDS';
+  d = JSON.parse(toWidgetData(s));
+  assert.deepEqual(d.h[0].slice(5), [2, 1, WIDGET_ENUMS.targets.indexOf('ADDS')]);
 });
 
 test('перерыв между раундами: итог сначала, новая фаза открывается по таймеру или когда все нажали «Дальше»', () => {

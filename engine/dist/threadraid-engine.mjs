@@ -119,10 +119,10 @@ const CHOICES = {
 
 /** Базовые статы врагов на одного игрока; комната k усиливает их на roomScale^(k-1). */
 const ENEMIES = {
-  RAT: { name: 'Гоблин-налётчик', hp: 60, atk: 15, def: 3 },
-  DRONE: { name: 'Скелет-лучник', hp: 55, atk: 17, def: 5 },
-  GOLEM: { name: 'Каменный голем', hp: 80, atk: 13, def: 8 },
-  WISP: { name: 'Блуждающий огонёк', hp: 48, atk: 19, def: 2 },
+  RAT: { emoji: '👺', name: 'Гоблин-налётчик', hp: 60, atk: 15, def: 3 },
+  DRONE: { emoji: '🏹', name: 'Скелет-лучник', hp: 55, atk: 17, def: 5 },
+  GOLEM: { emoji: '🗿', name: 'Каменный голем', hp: 80, atk: 13, def: 8 },
+  WISP: { emoji: '👻', name: 'Блуждающий огонёк', hp: 48, atk: 19, def: 2 },
 };
 const ROOM_SCALE = 1.15;
 
@@ -182,6 +182,10 @@ const TARGETS = {
 };
 /** Костяные слуги: вызываются каждый раунд, живут только в нём. 1 слуга, 2 слуги при отряде из 4. */
 const ADDS = { name: 'Костяной слуга', hp: 30, atk: 9, def: 2, shieldedBossTaken: 0.85, count: (n) => (n >= 4 ? 2 : 1) };
+/** HP слуг босса из state; для старых сохранений без addsHp все целы. */
+function addsHpOf(b) {
+  return Array.isArray(b.addsHp) ? b.addsHp : Array.from({ length: b.adds || 0 }, () => ADDS.hp);
+}
 
 const BOSS = {
   name: 'Король-лич',
@@ -1129,7 +1133,8 @@ function openBoss(s, round, now, events, intent = null) {
   }
   const intents = Object.keys(BOSS_INTENTS).filter((i) => i !== s.boss.intent);
   s.boss.intent = intent && BOSS_INTENTS[intent] ? intent : rng.pick(intents);
-  s.boss.adds = ADDS.count(n);
+  // HP слуг живёт в state между раундами: павшие не воскресают, раненые остаются ранеными
+  if (!Array.isArray(s.boss.addsHp)) { s.boss.adds = ADDS.count(n); s.boss.addsHp = Array.from({ length: s.boss.adds }, () => ADDS.hp); }
   const it = BOSS_INTENTS[s.boss.intent];
   s.scene = {
     sceneId: `BOSS_${s.boss.intent}`, source: 'fallback', artTag: 'boss', enemy: null,
@@ -1335,7 +1340,7 @@ function resolveBoss(s, now, events, byDeadline) {
     heroes: heroesFromPlayers(s),
     enemies: [
       { key: 'BOSS', name: b.name, hp: b.hp, maxHp: b.maxHp, atk: b.atk, def: b.def, isBoss: true, enraged: b.enraged },
-      ...Array.from({ length: b.adds || 0 }, (_, i) => ({ key: `ADD${i + 1}`, name: b.addsName ?? ADDS.name, hp: ADDS.hp, maxHp: ADDS.hp, atk: ADDS.atk, def: ADDS.def, isAdd: true })),
+      ...addsHpOf(b).flatMap((hp, i) => (hp > 0 ? [{ key: `ADD${i + 1}`, name: b.addsName ?? ADDS.name, hp, maxHp: ADDS.hp, atk: ADDS.atk, def: ADDS.def, isAdd: true }] : [])),
     ],
     effects: [MODIFIERS[s.scene.modifier].effects, { dmg_mult: { ALL: 1 + s.buffs.bossDmg } }],
     rng, ticks: LIMITS.ticksPerFight, intent, partySize: s.players.length,
@@ -1346,13 +1351,14 @@ function resolveBoss(s, now, events, byDeadline) {
     const used = p.skill && res.heroes.some((h) => h.id === p.id);
     p.skillCd = used ? SKILL_COOLDOWN_ROUNDS : Math.max(0, p.skillCd - 1);
   }
+  b.addsHp = addsHpOf(b).map((hp, i) => Math.max(0, res.enemies.find((e) => e.key === `ADD${i + 1}`)?.hp ?? hp));
   b.hp = res.enemies[0].hp; b.enraged = res.enemies[0].enraged || false;
   const killed = b.hp <= 0;
   const report = {
     phase: 'BOSS', step: r, outcome: killed ? 'WIN' : 'LOSS', choice_id: null, by_deadline: byDeadline,
     modifier_id: s.scene.modifier, scene_id: s.scene.sceneId, wiped: res.wiped, fighters,
-    boss: { intent, hp_before: hpBefore, hp_after: b.hp, max_hp: b.maxHp, enraged: b.enraged, adds: b.adds || 0, adds_killed: res.enemies.filter((e) => e.isAdd && e.hp <= 0).length,
-      adds_state: res.enemies.filter((e) => e.isAdd).map((e) => ({ hp: Math.max(0, e.hp), max_hp: e.maxHp })) },
+    boss: { intent, hp_before: hpBefore, hp_after: b.hp, max_hp: b.maxHp, enraged: b.enraged, adds: b.adds || 0, adds_killed: b.addsHp.filter((hp) => hp <= 0).length,
+      adds_state: b.addsHp.map((hp) => ({ hp, max_hp: ADDS.hp })) },
   };
   const revived = killed ? [] : settleDowned(s, BOSS.reviveHpPct);
   report.downed_next = killed ? [] : s.players.filter((p) => p.sitOut).map((p) => p.id);
@@ -1572,7 +1578,7 @@ function buildBoardViewModel(s) {
         return {
           name: s.boss.name, emoji: s.boss.emoji ?? '💀', hp: s.boss.hp, maxHp: s.boss.maxHp, pct: pct(s.boss.hp, s.boss.maxHp), enraged: s.boss.enraged,
           intent: it && s.phase === 'BOSS' ? { id: s.boss.intent, label: it.label, omen: arcOmen(s.arc, s.boss.intent) ?? it.omen } : null,
-          adds: s.phase === 'BOSS' && s.boss.adds ? { count: s.boss.adds, name: s.boss.addsName ?? ADDS.name, hp: ADDS.hp, maxHp: ADDS.hp, shield: '−15%' } : null,
+          adds: s.phase === 'BOSS' && addsHpOf(s.boss).some((x) => x > 0) ? { count: addsHpOf(s.boss).filter((x) => x > 0).length, name: s.boss.addsName ?? ADDS.name, hp: ADDS.hp, maxHp: ADDS.hp, shield: '−15%' } : null,
         };
       })()
       : null,
@@ -1663,7 +1669,7 @@ function buildPersonalViewModel(s, userId) {
     lines.push('После приёма он отдыхает раунд: решай, тратить сейчас или поберечь.');
     lines.push('', `Цель: ${TARGETS[me.target].emoji} ${TARGETS[me.target].label}`);
     for (const t of Object.values(TARGETS)) lines.push(`${t.emoji} ${t.label}: ${t.desc}`);
-    if (s.boss?.adds) lines.push(`Сейчас рядом с боссом: ${s.boss.adds} × ${s.boss.addsName ?? ADDS.name}.`);
+    if (s.boss && addsHpOf(s.boss).some((x) => x > 0)) lines.push(`Сейчас рядом с боссом: ${addsHpOf(s.boss).filter((x) => x > 0).length} × ${s.boss.addsName ?? ADDS.name}.`);
   }
   const buttons = [];
   if (s.phase !== 'SUMMARY') {
@@ -1696,6 +1702,7 @@ const ARCH_IDX = Object.keys(ARCHETYPES);
 const PRESET_IDX = Object.keys(PRESETS);
 const INTENT_IDX = Object.keys(BOSS_INTENTS);
 const MOD_IDX = Object.keys(MODIFIERS);
+const ENEMY_IDX = Object.keys(ENEMIES);
 const OUTCOME_IDX = { VICTORY: 1, DEFEAT: 2, CANCELLED: 3 };
 
 /**
@@ -1708,9 +1715,17 @@ function toWidgetData(s) {
     k: s.short, v: s.version, s: s.phaseSeq, p: PHASE_IDX[s.phase], st: s.step,
     d: Math.floor(s.deadline / 1000),
     m: s.scene ? MOD_IDX.indexOf(s.scene.modifier) : 0,
-    h: s.players.map((p) => [ARCH_IDX.indexOf(p.arch), PRESET_IDX.indexOf(p.preset), p.hp, p.maxHp, p.acted ? 1 : 0]),
+    // герой: класс, стойка, HP, макс HP, ходил, номер приёма (0 нет), приём в откате, цель (индекс TARGETS)
+    h: s.players.map((p) => [
+      ARCH_IDX.indexOf(p.arch), PRESET_IDX.indexOf(p.preset), p.hp, p.maxHp, p.acted ? 1 : 0,
+      Math.max(0, (SKILLS[p.arch] ?? []).findIndex((x) => x.id === p.skill) + 1), p.skillCd > 0 ? 1 : 0, Math.max(0, Object.keys(TARGETS).indexOf(p.target)),
+    ]),
   };
   if (s.boss) data.b = [s.boss.hp, s.boss.maxHp, s.boss.intent ? INTENT_IDX.indexOf(s.boss.intent) : -1, s.boss.enraged ? 1 : 0];
+  // HP живых и павших слуг босса (по слоту), пока идёт бой с боссом
+  if (s.phase === 'BOSS' && s.boss?.adds) data.a = addsHpOf(s.boss);
+  // враг комнаты: [индекс в WIDGET_ENUMS.enemies, число врагов]
+  if ((s.phase === 'ROOM' || s.phase === 'INTERMISSION') && ENEMIES[s.scene?.enemy]) data.e = [ENEMY_IDX.indexOf(s.scene.enemy), s.players.length];
   if (s.phase === 'ROOM') data.c = ['A', 'B'].map((k) => s.players.filter((p) => p.vote === k).length);
   if (s.outcome) data.o = OUTCOME_IDX[s.outcome];
   const json = JSON.stringify(data);
@@ -1719,7 +1734,7 @@ function toWidgetData(s) {
   return json;
 }
 
-const WIDGET_ENUMS = { phases: Object.keys(PHASE_IDX), archetypes: ARCH_IDX, presets: PRESET_IDX, intents: INTENT_IDX, modifiers: MOD_IDX, outcomes: [null, 'VICTORY', 'DEFEAT', 'CANCELLED'] };
+const WIDGET_ENUMS = { phases: Object.keys(PHASE_IDX), archetypes: ARCH_IDX, presets: PRESET_IDX, intents: INTENT_IDX, modifiers: MOD_IDX, outcomes: [null, 'VICTORY', 'DEFEAT', 'CANCELLED'], enemies: ENEMY_IDX, targets: Object.keys(TARGETS) };
 
 // ---- src/render-text.js
 // Запасной рендерер: обычное сообщение с parse_mode HTML + inline-клавиатура.

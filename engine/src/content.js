@@ -66,10 +66,10 @@ export const CHOICES = {
 
 /** Базовые статы врагов на одного игрока; комната k усиливает их на roomScale^(k-1). */
 export const ENEMIES = {
-  RAT: { name: 'Гоблин-налётчик', hp: 60, atk: 15, def: 3 },
-  DRONE: { name: 'Скелет-лучник', hp: 55, atk: 17, def: 5 },
-  GOLEM: { name: 'Каменный голем', hp: 80, atk: 13, def: 8 },
-  WISP: { name: 'Блуждающий огонёк', hp: 48, atk: 19, def: 2 },
+  RAT: { emoji: '👺', name: 'Гоблин-налётчик', hp: 60, atk: 15, def: 3 },
+  DRONE: { emoji: '🏹', name: 'Скелет-лучник', hp: 55, atk: 17, def: 5 },
+  GOLEM: { emoji: '🗿', name: 'Каменный голем', hp: 80, atk: 13, def: 8 },
+  WISP: { emoji: '👻', name: 'Блуждающий огонёк', hp: 48, atk: 19, def: 2 },
 };
 export const ROOM_SCALE = 1.15;
 
@@ -129,6 +129,10 @@ export const TARGETS = {
 };
 /** Костяные слуги: вызываются каждый раунд, живут только в нём. 1 слуга, 2 слуги при отряде из 4. */
 export const ADDS = { name: 'Костяной слуга', hp: 30, atk: 9, def: 2, shieldedBossTaken: 0.85, count: (n) => (n >= 4 ? 2 : 1) };
+/** HP слуг босса из state; для старых сохранений без addsHp все целы. */
+export function addsHpOf(b) {
+  return Array.isArray(b.addsHp) ? b.addsHp : Array.from({ length: b.adds || 0 }, () => ADDS.hp);
+}
 
 export const BOSS = {
   name: 'Король-лич',

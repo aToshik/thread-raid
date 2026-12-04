@@ -5,14 +5,13 @@
 //   public_data — тексты (≤1024 байт): сцена, знамение босса, имена, действия комнаты
 // Экран «⚔️ Действие» переключается внутри виджета без сети. Нажатия идут через TelegramWidget.request(data)
 // протоколом t1|..., ответ бота — короткий текст. Спрайты: Kenney Tiny Dungeon (CC0), см. CREDITS.md.
-import { content, toWidgetData, utf8Bytes } from '../../engine/src/index.js';
+import { content, toWidgetData, WIDGET_ENUMS, utf8Bytes } from '../../engine/src/index.js';
 import { SCRIPT, CSS } from './widget.min.js';
 
 const { ARCHETYPES, PRESETS, SKILLS, TARGETS, ADDS, LIMITS, sceneActions } = content;
 
 const ARCH_KEYS = Object.keys(ARCHETYPES);
 const TARGET_KEYS = Object.keys(TARGETS);
-const ENEMY_EMOJI = { RAT: '👺', DRONE: '🏹', GOLEM: '🗿', WISP: '👻' };
 
 /** Таблицы перечислений для chat_data: A классы, P стойки, K приёмы по классам, AH HP слуги, R комнат, B раундов босса. */
 function enums() {
@@ -63,14 +62,8 @@ export function buildWidgetPublicData(state, vm) {
  */
 export function buildWidgetChatData(state) {
   const d = JSON.parse(toWidgetData(state));
-  d.h = d.h.map((row, i) => {
-    const p = state.players[i];
-    const slot = Math.max(0, SKILLS[p.arch].findIndex((x) => x.id === p.skill) + 1);
-    return [...row, slot, p.skillCd > 0 ? 1 : 0, Math.max(0, TARGET_KEYS.indexOf(p.target))];
-  });
-  if (state.phase === 'BOSS' && state.boss?.adds) d.a = Array.from({ length: state.boss.adds }, () => ADDS.hp);
-  const en = state.scene?.enemy;
-  if ((state.phase === 'ROOM' || state.phase === 'INTERMISSION') && en && content.ENEMIES[en]) d.e = [ENEMY_EMOJI[en] ?? '👺', content.ENEMIES[en].name, state.players.length];
+  // e из движка [индекс врага, число] -> формат сцены [emoji, имя, число]
+  if (d.e) { const key = WIDGET_ENUMS.enemies[d.e[0]]; d.e = [content.ENEMIES[key].emoji, content.ENEMIES[key].name, d.e[1]]; }
   d.E = enums();
   const json = JSON.stringify(d);
   if (utf8Bytes(json) > 1024) throw new Error(`widget chatData too big: ${utf8Bytes(json)} bytes`);

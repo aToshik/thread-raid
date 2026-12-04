@@ -1,6 +1,6 @@
 // Слой представления. Движок ничего не знает о Telegram: отсюда выходит BoardViewModel,
 // а рендереры (rich-сообщение, HTML-виджет, простой текст) превращают его в конкретный формат.
-import { ARCHETYPES, PRESETS, MODIFIERS, CHOICES, BOSS_INTENTS, LIMITS, SKILLS, TARGETS, ADDS, ROOM_ACTIONS, DEFAULT_ROOM_ACTION, SECRET_PATHS, sceneActions } from './content.js';
+import { ARCHETYPES, PRESETS, MODIFIERS, CHOICES, BOSS_INTENTS, LIMITS, SKILLS, TARGETS, ADDS, addsHpOf, ENEMIES, ROOM_ACTIONS, DEFAULT_ROOM_ACTION, SECRET_PATHS, sceneActions } from './content.js';
 import { arcSecret, arcOmen, beatLine, ARCS } from './arcs.js';
 import { encodeButton, utf8Bytes } from './protocol.js';
 
@@ -102,7 +102,7 @@ export function buildBoardViewModel(s) {
         return {
           name: s.boss.name, emoji: s.boss.emoji ?? '💀', hp: s.boss.hp, maxHp: s.boss.maxHp, pct: pct(s.boss.hp, s.boss.maxHp), enraged: s.boss.enraged,
           intent: it && s.phase === 'BOSS' ? { id: s.boss.intent, label: it.label, omen: arcOmen(s.arc, s.boss.intent) ?? it.omen } : null,
-          adds: s.phase === 'BOSS' && s.boss.adds ? { count: s.boss.adds, name: s.boss.addsName ?? ADDS.name, hp: ADDS.hp, maxHp: ADDS.hp, shield: '−15%' } : null,
+          adds: s.phase === 'BOSS' && addsHpOf(s.boss).some((x) => x > 0) ? { count: addsHpOf(s.boss).filter((x) => x > 0).length, name: s.boss.addsName ?? ADDS.name, hp: ADDS.hp, maxHp: ADDS.hp, shield: '−15%' } : null,
         };
       })()
       : null,
@@ -193,7 +193,7 @@ export function buildPersonalViewModel(s, userId) {
     lines.push('После приёма он отдыхает раунд: решай, тратить сейчас или поберечь.');
     lines.push('', `Цель: ${TARGETS[me.target].emoji} ${TARGETS[me.target].label}`);
     for (const t of Object.values(TARGETS)) lines.push(`${t.emoji} ${t.label}: ${t.desc}`);
-    if (s.boss?.adds) lines.push(`Сейчас рядом с боссом: ${s.boss.adds} × ${s.boss.addsName ?? ADDS.name}.`);
+    if (s.boss && addsHpOf(s.boss).some((x) => x > 0)) lines.push(`Сейчас рядом с боссом: ${addsHpOf(s.boss).filter((x) => x > 0).length} × ${s.boss.addsName ?? ADDS.name}.`);
   }
   const buttons = [];
   if (s.phase !== 'SUMMARY') {
@@ -226,6 +226,7 @@ const ARCH_IDX = Object.keys(ARCHETYPES);
 const PRESET_IDX = Object.keys(PRESETS);
 const INTENT_IDX = Object.keys(BOSS_INTENTS);
 const MOD_IDX = Object.keys(MODIFIERS);
+const ENEMY_IDX = Object.keys(ENEMIES);
 const OUTCOME_IDX = { VICTORY: 1, DEFEAT: 2, CANCELLED: 3 };
 
 /**
@@ -238,9 +239,17 @@ export function toWidgetData(s) {
     k: s.short, v: s.version, s: s.phaseSeq, p: PHASE_IDX[s.phase], st: s.step,
     d: Math.floor(s.deadline / 1000),
     m: s.scene ? MOD_IDX.indexOf(s.scene.modifier) : 0,
-    h: s.players.map((p) => [ARCH_IDX.indexOf(p.arch), PRESET_IDX.indexOf(p.preset), p.hp, p.maxHp, p.acted ? 1 : 0]),
+    // герой: класс, стойка, HP, макс HP, ходил, номер приёма (0 нет), приём в откате, цель (индекс TARGETS)
+    h: s.players.map((p) => [
+      ARCH_IDX.indexOf(p.arch), PRESET_IDX.indexOf(p.preset), p.hp, p.maxHp, p.acted ? 1 : 0,
+      Math.max(0, (SKILLS[p.arch] ?? []).findIndex((x) => x.id === p.skill) + 1), p.skillCd > 0 ? 1 : 0, Math.max(0, Object.keys(TARGETS).indexOf(p.target)),
+    ]),
   };
   if (s.boss) data.b = [s.boss.hp, s.boss.maxHp, s.boss.intent ? INTENT_IDX.indexOf(s.boss.intent) : -1, s.boss.enraged ? 1 : 0];
+  // HP живых и павших слуг босса (по слоту), пока идёт бой с боссом
+  if (s.phase === 'BOSS' && s.boss?.adds) data.a = addsHpOf(s.boss);
+  // враг комнаты: [индекс в WIDGET_ENUMS.enemies, число врагов]
+  if ((s.phase === 'ROOM' || s.phase === 'INTERMISSION') && ENEMIES[s.scene?.enemy]) data.e = [ENEMY_IDX.indexOf(s.scene.enemy), s.players.length];
   if (s.phase === 'ROOM') data.c = ['A', 'B'].map((k) => s.players.filter((p) => p.vote === k).length);
   if (s.outcome) data.o = OUTCOME_IDX[s.outcome];
   const json = JSON.stringify(data);
@@ -249,4 +258,4 @@ export function toWidgetData(s) {
   return json;
 }
 
-export const WIDGET_ENUMS = { phases: Object.keys(PHASE_IDX), archetypes: ARCH_IDX, presets: PRESET_IDX, intents: INTENT_IDX, modifiers: MOD_IDX, outcomes: [null, 'VICTORY', 'DEFEAT', 'CANCELLED'] };
+export const WIDGET_ENUMS = { phases: Object.keys(PHASE_IDX), archetypes: ARCH_IDX, presets: PRESET_IDX, intents: INTENT_IDX, modifiers: MOD_IDX, outcomes: [null, 'VICTORY', 'DEFEAT', 'CANCELLED'], enemies: ENEMY_IDX, targets: Object.keys(TARGETS) };
