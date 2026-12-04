@@ -39,7 +39,7 @@ export function renderBoardHtml(vm, opts = {}) {
     L.push('');
     L.push(`💀 <b>${esc(vm.boss.name)}</b> ${bar(vm.boss.pct)} ${vm.boss.hp}/${vm.boss.maxHp}${vm.boss.enraged ? ' 🔥' : ''}`);
     if (vm.boss.intent) L.push(`Готовит «${esc(vm.boss.intent.label)}»: <i>${esc(vm.boss.intent.omen)}</i>`);
-    if (vm.boss.adds) L.push(`🦴 ${vm.boss.adds.count} × ${esc(vm.boss.adds.name)}: пока живы, босс прикрыт щитом`);
+    if (vm.boss.adds) L.push(`🦴 ${vm.boss.adds.count} × ${esc(vm.boss.adds.name)}, по ${vm.boss.adds.hp} HP: пока живы, босс прикрыт щитом (${vm.boss.adds.shield} урона)`);
   }
   L.push('');
   if (!vm.party.length) L.push('<i>Отряд пуст. Выбери класс, чтобы вступить.</i>');

@@ -13,7 +13,7 @@ const PRE = ['AGGRO', 'DEFEND', 'FOCUS'];
 function play(seed, n, policy) {
   let t = 0;
   const r = (i) => ((seed * 9301 + 49297 * (i + 1)) % 233280) / 233280;
-  let s = createMatch({ matchId: `m${seed}`, leaderId: 'u0', now: t });
+  let s = createMatch({ matchId: `m${seed}`, leaderId: 'u0', now: t, mode: process.env.MODE || 'FAST' });
   for (let i = 0; i < n; i++) s = reduce(s, { type: 'JOIN', userId: `u${i}`, name: `P${i}`, arch: ARCH[Math.floor(r(i) * 3)] }, t).state;
   s = reduce(s, { type: 'START', userId: 'u0' }, t).state;
   let guard = 0;

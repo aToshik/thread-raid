@@ -133,7 +133,7 @@ export const BOSS = {
   name: 'Король-лич',
   emoji: '💀',
   /** HP босса по размеру отряда (индекс = число игроков), подобрано tools/balance.js */
-  hpByParty: [0, 230, 500, 690, 980],
+  hpByParty: [0, 230, 470, 740, 1030],
   atkBase: 22,
   atkPerPlayer: 3,
   def: 4,

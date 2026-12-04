@@ -72,7 +72,7 @@ export function renderBoardRich(vm, opts = {}) {
   if (vm.boss && vm.phase !== 'LOBBY') {
     out.push(p(`${vm.boss.emoji ?? '💀'} <b>${esc(vm.boss.name)}</b> ${bar(vm.boss.pct)} ${vm.boss.hp}/${vm.boss.maxHp}${vm.boss.enraged ? ' 🔥 ярость' : ''}`));
     if (vm.boss.intent) out.push(p(`⚠️ Готовит <b>«${esc(vm.boss.intent.label)}»</b>: <i>${esc(vm.boss.intent.omen)}</i>`));
-    if (vm.boss.adds) out.push(p(`🦴 ${vm.boss.adds.count} × ${esc(vm.boss.adds.name)}: пока живы, босс прикрыт щитом`));
+    if (vm.boss.adds) out.push(p(`🦴 ${vm.boss.adds.count} × ${esc(vm.boss.adds.name)}, по ${vm.boss.adds.hp} HP: пока живы, босс прикрыт щитом (${vm.boss.adds.shield} урона). Срубите их, и щит спадёт`));
   }
   if (vm.phase !== 'SUMMARY') out.push(partyTable(vm));
   if (vm.vote) {

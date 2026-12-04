@@ -175,7 +175,7 @@ const BOSS = {
   name: 'Король-лич',
   emoji: '💀',
   /** HP босса по размеру отряда (индекс = число игроков), подобрано tools/balance.js */
-  hpByParty: [0, 230, 500, 690, 980],
+  hpByParty: [0, 230, 470, 740, 1030],
   atkBase: 22,
   atkPerPlayer: 3,
   def: 4,
@@ -958,7 +958,8 @@ function resolveBoss(s, now, events, byDeadline) {
   const report = {
     phase: 'BOSS', step: r, outcome: killed ? 'WIN' : 'LOSS', choice_id: null, by_deadline: byDeadline,
     modifier_id: s.scene.modifier, scene_id: s.scene.sceneId, wiped: res.wiped, fighters,
-    boss: { intent, hp_before: hpBefore, hp_after: b.hp, max_hp: b.maxHp, enraged: b.enraged, adds: b.adds || 0, adds_killed: res.enemies.filter((e) => e.isAdd && e.hp <= 0).length },
+    boss: { intent, hp_before: hpBefore, hp_after: b.hp, max_hp: b.maxHp, enraged: b.enraged, adds: b.adds || 0, adds_killed: res.enemies.filter((e) => e.isAdd && e.hp <= 0).length,
+      adds_state: res.enemies.filter((e) => e.isAdd).map((e) => ({ hp: Math.max(0, e.hp), max_hp: e.maxHp })) },
   };
   record(s, report, res.log, events, 'BOSS_ROUND_RESOLVED');
   if (killed) finish(s, 'VICTORY', now, events);
@@ -1097,7 +1098,12 @@ function lastResultView(s) {
     else lines.push('Отряд отступил. Босс стал крепче: +10% HP');
   } else {
     lines.push(`Босс: ${r.boss.hp_before} → ${r.boss.hp_after} HP${r.boss.enraged ? ' · в ярости' : ''}`);
-    if (r.boss.adds) lines.push(r.boss.adds_killed >= r.boss.adds ? `🦴 Слуги развеяны (${r.boss.adds_killed}/${r.boss.adds})` : `🦴 Слуг срублено: ${r.boss.adds_killed}/${r.boss.adds}`);
+    if (r.boss.adds) {
+      const st = (r.boss.adds_state ?? []).map((a) => `${a.hp}/${a.max_hp} HP`).join(', ');
+      lines.push(r.boss.adds_killed >= r.boss.adds
+        ? `🦴 Слуги пали (${r.boss.adds_killed}/${r.boss.adds}), щит снят: босс получал полный урон`
+        : `🦴 Слуг срублено ${r.boss.adds_killed}/${r.boss.adds}${st ? ` (осталось: ${st})` : ''}, босс остался под щитом: −15% урона`);
+    }
   }
   for (const f of r.fighters) {
     if (f.sat_out) { lines.push(`${ARCHETYPES[f.archetype].emoji} ${name(f.user_id)}: без сознания`); continue; }
@@ -1142,7 +1148,7 @@ function buildBoardViewModel(s) {
         return {
           name: s.boss.name, emoji: '💀', hp: s.boss.hp, maxHp: s.boss.maxHp, pct: pct(s.boss.hp, s.boss.maxHp), enraged: s.boss.enraged,
           intent: it && s.phase === 'BOSS' ? { id: s.boss.intent, label: it.label, omen: it.omen } : null,
-          adds: s.phase === 'BOSS' && s.boss.adds ? { count: s.boss.adds, name: ADDS.name } : null,
+          adds: s.phase === 'BOSS' && s.boss.adds ? { count: s.boss.adds, name: ADDS.name, hp: ADDS.hp, maxHp: ADDS.hp, shield: '−15%' } : null,
         };
       })()
       : null,
@@ -1327,7 +1333,7 @@ function renderBoardHtml(vm, opts = {}) {
     L.push('');
     L.push(`💀 <b>${esc(vm.boss.name)}</b> ${bar(vm.boss.pct)} ${vm.boss.hp}/${vm.boss.maxHp}${vm.boss.enraged ? ' 🔥' : ''}`);
     if (vm.boss.intent) L.push(`Готовит «${esc(vm.boss.intent.label)}»: <i>${esc(vm.boss.intent.omen)}</i>`);
-    if (vm.boss.adds) L.push(`🦴 ${vm.boss.adds.count} × ${esc(vm.boss.adds.name)}: пока живы, босс прикрыт щитом`);
+    if (vm.boss.adds) L.push(`🦴 ${vm.boss.adds.count} × ${esc(vm.boss.adds.name)}, по ${vm.boss.adds.hp} HP: пока живы, босс прикрыт щитом (${vm.boss.adds.shield} урона)`);
   }
   L.push('');
   if (!vm.party.length) L.push('<i>Отряд пуст. Выбери класс, чтобы вступить.</i>');

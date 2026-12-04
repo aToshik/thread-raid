@@ -33,7 +33,7 @@ export const DEFAULT_CONFIG = Object.freeze({
   tzOffsetMin: 180,
   sweepLimit: 20,
   /** Баннер смены фазы: сколько висит, и сколько доска ждёт после него (только где есть интервал, deferBoard). */
-  bannerTtlMs: 12e3,
+  bannerTtlMs: 5500,
   bannerHoldMs: 2500,
   /** Личное меню игрока удаляется само через это время или при смене фазы. */
   ephTtlMs: 120e3,
