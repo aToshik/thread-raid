@@ -423,3 +423,27 @@ test('меню боя: стойка, приём, цель, «Готов»; пр�
   for (const p of Object.values(content.PRESETS)) assert.ok(!all.includes(`Лучший ответ: ${p.emoji}`));
   for (const b of pvm.buttons.flat()) assert.ok(new TextEncoder().encode(b.data).length <= MAX_BYTES);
 });
+
+test('SORTIE: 2 комнаты и не больше 2 раундов босса, сид дня даёт те же сцены, бонус HP', async () => {
+  const { createMatch, reduce } = await import('../src/index.js');
+  const play = (bonus) => {
+    let s = createMatch({ matchId: 'x', leaderId: 'a', mode: 'SORTIE', seed: 'daily:2026-12-04', now: 0, daily: { day: '2026-12-04', no: 1 }, hpBonusPct: bonus });
+    s = reduce(s, { type: 'JOIN', userId: 'a', name: 'A', arch: 'GUARD' }, 0).state;
+    s = reduce(s, { type: 'START', userId: 'a' }, 0).state;
+    const scenes = [s.scene.sceneId];
+    let t = 0;
+    while (s.phase !== 'SUMMARY') {
+      t += 1000;
+      if (s.phase === 'ROOM') s = reduce(s, { type: 'VOTE', userId: 'a', choice: 'A' }, t).state;
+      else s = reduce(s, { type: 'READY', userId: 'a' }, t).state;
+      scenes.push(s.scene?.sceneId);
+    }
+    return { s, scenes };
+  };
+  const a = play(0); const b = play(0);
+  assert.deepEqual(a.scenes, b.scenes);
+  assert.equal(a.s.history.filter((r) => r.phase === 'ROOM').length, 2);
+  assert.ok(a.s.history.filter((r) => r.phase === 'BOSS').length <= 2);
+  assert.equal(a.s.players[0].maxHp, 150);
+  assert.equal(play(0.05).s.players[0].maxHp, 158);
+});
