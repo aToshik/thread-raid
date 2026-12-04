@@ -47,10 +47,10 @@ const SCHEMA_VERSION = 1;
 
 /** Тайминги фаз (мс). Дедлайн мягкий: фаза закрывается раньше, когда походили все. */
 const MODES = {
-  FAST: { lobbyMs: 5 * 60e3, roomMs: 3 * 60e3, bossMs: 3 * 60e3 },
-  DAILY: { lobbyMs: 2 * 3600e3, roomMs: 2 * 3600e3, bossMs: 2 * 3600e3 },
+  FAST: { lobbyMs: 5 * 60e3, roomMs: 3 * 60e3, bossMs: 3 * 60e3, pauseMs: 40e3 },
+  DAILY: { lobbyMs: 2 * 3600e3, roomMs: 2 * 3600e3, bossMs: 2 * 3600e3, pauseMs: 5 * 60e3 },
   /** «Вылазка дня»: короткая сессия на 5–10 минут, 2 комнаты и мини-босс. Лобби долгое: друзья подтягиваются в течение дня. */
-  SORTIE: { lobbyMs: 2 * 3600e3, roomMs: 4 * 60e3, bossMs: 4 * 60e3, rooms: 2, bossRounds: 2, bossHpMult: 0.65 },
+  SORTIE: { lobbyMs: 2 * 3600e3, roomMs: 4 * 60e3, bossMs: 4 * 60e3, pauseMs: 40e3, rooms: 2, bossRounds: 2, bossHpMult: 0.65 },
 };
 
 const LIMITS = {
@@ -434,9 +434,11 @@ const COMMANDS = {
   V: { action: 'VOTE', arg: (c) => ({ choice: c === 'A' || c === 'B' ? c : undefined }) },
   O: { action: 'ROOM_ACT', arg: (c) => ({ act: c }) }, // действие в комнате: arg = id из ROOM_ACTIONS (движок проверяет)
   R: { action: 'READY' },
+  N: { action: 'NEXT' }, // «▶ Дальше» в перерыве между раундами
   K: { action: 'SKILL', arg: (c) => ({ slot: c === '0' || c === '1' || c === '2' ? c : undefined }) },
   G: { action: 'TARGET', arg: (c) => ({ target: TARGET_BY_CODE[c] }) },
   M: { ui: 'MENU' }, // открыть личное эфемерное меню (класс, пресет)
+  I: { ui: 'LAST' }, // всплывашка с итогом последней фазы
   T: { ui: 'TOP' }, // эфемерно «Отряд и топ»
   C: { ui: 'CLOSE' }, // закрыть личное эфемерное меню
 };
@@ -502,7 +504,7 @@ function buttonToAction(data, from, state) {
 //   checkDeadlines(state, now)        -> { state, events, changed }
 // Время `now` всегда передаёт вызывающий (мс), движок не читает часы сам.
 
-const PHASES = ['LOBBY', 'ROOM', 'BOSS', 'SUMMARY'];
+const PHASES = ['LOBBY', 'ROOM', 'BOSS', 'INTERMISSION', 'SUMMARY'];
 const OUTCOMES = ['VICTORY', 'DEFEAT', 'CANCELLED'];
 
 const ERRORS = {
@@ -570,6 +572,7 @@ function createMatch({ matchId, chatId = null, leaderId, mode = 'FAST', seed, no
     boss: null,
     buffs: { bossDmg: 0, bossHpPct: 0 },
     usedScenes: [],
+    next: null, // что откроется после перерыва: { phase: 'ROOM'|'BOSS', step }
     lastResult: null,
     history: [],
     outcome: null,
@@ -606,7 +609,7 @@ function reduce(state, action, now) {
     case 'JOIN': {
       if (!uid) return fail('BAD_ACTION');
       if (!ARCHETYPES[action.arch]) return fail('BAD_ARG');
-      if (s.phase === 'BOSS') return fail('WRONG_PHASE');
+      if (s.phase === 'BOSS' || (s.phase === 'INTERMISSION' && s.next?.phase === 'BOSS')) return fail('WRONG_PHASE');
       if (me) {
         if (s.phase !== 'LOBBY') return fail('WRONG_PHASE'); // класс меняем только в лобби
         Object.assign(me, newPlayer(uid, action.name ?? me.name, action.arch, s.hpBonusPct));
@@ -696,6 +699,14 @@ function reduce(state, action, now) {
       maybeCloseEarly(s, now, events);
       return ok();
     }
+    case 'NEXT': { // «▶ Дальше» в перерыве: когда нажали все, следующая фаза открывается сразу
+      if (!me) return fail('NOT_IN_MATCH');
+      if (s.phase !== 'INTERMISSION') return fail('WRONG_PHASE');
+      me.acted = true;
+      events.push({ type: 'NEXT_PRESSED', userId: uid });
+      if (s.players.every((p) => p.acted)) openNext(s, now, events);
+      return ok();
+    }
     case 'GM_SCENE': {
       if (s.phase !== 'ROOM' && s.phase !== 'BOSS') return fail('WRONG_PHASE');
       if (action.phaseSeq == null) return fail('STALE');
@@ -717,7 +728,9 @@ function checkDeadlines(state, now) {
   if (isTerminal(state) || now < state.deadline) return { state, events: [], changed: false };
   const s = clone(state);
   const events = [{ type: 'DEADLINE', phase: s.phase, step: s.step }];
-  if (s.phase === 'LOBBY') {
+  if (s.phase === 'INTERMISSION') {
+    openNext(s, now, events);
+  } else if (s.phase === 'LOBBY') {
     if (s.players.length >= LIMITS.minPlayers) openRoom(s, 1, now, events);
     else finish(s, 'CANCELLED', now, events);
   } else {
@@ -782,6 +795,21 @@ function openBoss(s, round, now, events) {
   };
   beginPhase(s, 'BOSS', round, now);
   events.push({ type: 'PHASE_OPENED', phase: 'BOSS', step: round, phaseSeq: s.phaseSeq, intent: s.boss.intent, needsGmScene: true });
+}
+
+/** Перерыв между раундами: игроки видят итог, новая фаза откроется по таймеру или когда нажмут «Дальше» все. */
+function enterIntermission(s, next, now, events) {
+  s.phase = 'INTERMISSION'; s.next = next; s.phaseSeq++;
+  s.phaseStartedAt = now; s.deadline = now + (MODES[s.mode].pauseMs ?? 10e3);
+  for (const p of s.players) { p.acted = false; p.vote = null; p.roomAct = null; p.skill = null; p.target = 'BOSS'; }
+  events.push({ type: 'INTERMISSION', next, phaseSeq: s.phaseSeq });
+}
+
+function openNext(s, now, events) {
+  const n = s.next;
+  s.next = null;
+  if (n?.phase === 'BOSS') openBoss(s, n.step, now, events);
+  else openRoom(s, n?.step ?? 1, now, events);
 }
 
 function maybeCloseEarly(s, now, events) {
@@ -924,10 +952,10 @@ function resolveRoom(s, now, events, byDeadline) {
     p.hp = Math.min(p.maxHp, p.hp + Math.round(p.maxHp * ROOM_RULES.restHealPct));
   }
   record(s, report, res.log, events, 'ROOM_RESOLVED');
-  if (k < (s.rooms ?? LIMITS.rooms)) openRoom(s, k + 1, now, events);
+  if (k < (s.rooms ?? LIMITS.rooms)) enterIntermission(s, { phase: 'ROOM', step: k + 1 }, now, events);
   else {
     for (const p of s.players) p.hp = Math.min(p.maxHp, p.hp + Math.round(p.maxHp * ROOM_RULES.preBossHealPct));
-    openBoss(s, 1, now, events);
+    enterIntermission(s, { phase: 'BOSS', step: 1 }, now, events);
   }
 }
 
@@ -963,7 +991,7 @@ function resolveBoss(s, now, events, byDeadline) {
   record(s, report, res.log, events, 'BOSS_ROUND_RESOLVED');
   if (killed) finish(s, 'VICTORY', now, events);
   else if (r >= (s.bossRounds ?? LIMITS.bossRounds)) finish(s, 'DEFEAT', now, events);
-  else openBoss(s, r + 1, now, events);
+  else enterIntermission(s, { phase: 'BOSS', step: r + 1 }, now, events);
 }
 
 function record(s, report, log, events, type) {
@@ -1066,6 +1094,7 @@ function badgeFor(s) {
   switch (s.phase) {
     case 'LOBBY': return 'Сбор отряда';
     case 'ROOM': return `Комната ${s.step}/${s.rooms ?? LIMITS.rooms}`;
+    case 'INTERMISSION': return 'Перерыв';
     case 'BOSS': return `Босс · раунд ${s.step}/${s.bossRounds ?? LIMITS.bossRounds}`;
     default: return s.outcome === 'VICTORY' ? 'Победа' : s.outcome === 'DEFEAT' ? 'Поражение' : 'Рейд отменён';
   }
@@ -1133,9 +1162,13 @@ function buildBoardViewModel(s) {
     matchId: s.matchId, short: s.short, version: s.version, phaseSeq: s.phaseSeq,
     phase: s.phase, step: s.step, outcome: s.outcome, mode: s.mode, daily: s.daily ?? null,
     limits: { rooms: s.rooms ?? LIMITS.rooms, bossRounds: s.bossRounds ?? LIMITS.bossRounds },
-    header: { title: s.phase === 'SUMMARY' ? (s.daily ? `Вылазка дня №${s.daily.no}` : 'Хроника рейда') : showScene ? sc.title : (s.daily ? `Вылазка дня №${s.daily.no}` : 'ThreadRaid'), badge: badgeFor(s) },
+    header: { title: s.phase === 'INTERMISSION' ? '📜 Итог раунда' : s.phase === 'SUMMARY' ? (s.daily ? `Вылазка дня №${s.daily.no}` : 'Хроника рейда') : showScene ? sc.title : (s.daily ? `Вылазка дня №${s.daily.no}` : 'ThreadRaid'), badge: badgeFor(s) },
+    pause: s.phase === 'INTERMISSION' && s.next ? {
+      next: s.next.phase === 'ROOM' ? `Комната ${s.next.step} из ${s.rooms ?? LIMITS.rooms}` : `Босс, раунд ${s.next.step} из ${s.bossRounds ?? LIMITS.bossRounds}`,
+      pressed: s.players.filter((p) => p.acted).length, total: s.players.length,
+    } : null,
     deadline: s.phase === 'SUMMARY' ? null : { at: s.deadline, soft: s.phase !== 'LOBBY' },
-    progress: active
+    progress: active || s.phase === 'INTERMISSION'
       ? { acted: s.players.filter((p) => p.acted).length, total: s.players.length, waitingFor: s.players.filter((p) => !p.acted).map((p) => p.name) }
       : null,
     scene: showScene
@@ -1181,12 +1214,15 @@ function boardButtons(s) {
       rows.push([b('⚙️ Мой герой', 'M'), b('▶️ Старт', 'S')]);
       return rows;
     }
+    case 'INTERMISSION':
+      return [[b('✅ Принять', 'N')], [b('⚙️ Мой герой', 'M'), b('👥 Отряд', 'T')]];
     case 'ROOM':
-      return [[b('⚙️ Мой ход', 'M'), b('👥 Отряд', 'T')]];
+      return [[b('⚙️ Мой ход', 'M'), b('👥 Отряд', 'T')], ...(s.lastResult ? [[b('📜 Итог', 'I')]] : [])];
     case 'BOSS':
       return [
         [b('⚙️ Мой ход', 'M')],
         [b('✅ Готов', 'R'), b('👥 Отряд', 'T')],
+        ...(s.lastResult ? [[b('📜 Итог', 'I')]] : []),
       ];
     default:
       return [];
@@ -1260,7 +1296,7 @@ function buildPersonalViewModel(s, userId) {
 
 // ---------------------------------------------------------------- виджет
 
-const PHASE_IDX = { LOBBY: 0, ROOM: 1, BOSS: 2, SUMMARY: 3 };
+const PHASE_IDX = { LOBBY: 0, ROOM: 1, BOSS: 2, SUMMARY: 3, INTERMISSION: 4 };
 const ARCH_IDX = Object.keys(ARCHETYPES);
 const PRESET_IDX = Object.keys(PRESETS);
 const INTENT_IDX = Object.keys(BOSS_INTENTS);
@@ -1319,7 +1355,8 @@ function formatDeadline(at, tzOffsetMin = 180) {
 function renderBoardHtml(vm, opts = {}) {
   const L = [];
   // Сначала итог прошлой фазы, потом сцена (атмосфера курсивом), системная строка в самом низу
-  if (vm.last && vm.phase !== 'LOBBY') {
+  // итог раунда уходит отдельной карточкой (см. phaseBanner в bot.js); на доске остаётся кнопка «📜 Итог»
+  if (vm.last && (vm.phase === 'SUMMARY' || vm.phase === 'INTERMISSION')) {
     const roast = vm.roast ? `\n🎙 <i>${esc(vm.roast)}</i>` : '';
     L.push(`<blockquote expandable><b>📜 ${esc(vm.last.title)}</b>\n${vm.last.lines.map(esc).join('\n')}${roast}</blockquote>`);
   }

@@ -24,7 +24,20 @@ function act(s, action, now = T0) {
   assert.equal(JSON.stringify(s), before, 'reduce must not mutate input');
   assert.equal(r.error, null, `unexpected error ${r.error?.code} for ${action.type}`);
   checkInvariants(r.state);
-  return r;
+  return skipPause(r, now);
+}
+/** Перерыв между раундами в тестах по умолчанию пропускаем: все жмут «Дальше». Событие INTERMISSION остаётся в events. */
+function skipPause(r, now = T0) {
+  let { state } = r;
+  const events = [...r.events];
+  while (state.phase === 'INTERMISSION') {
+    for (const p of state.players) {
+      const x = reduce(state, { type: 'NEXT', userId: p.id }, now);
+      state = x.state; events.push(...x.events);
+      if (state.phase !== 'INTERMISSION') break;
+    }
+  }
+  return { ...r, state, events };
 }
 function checkInvariants(s) {
   assert.ok(content.LIMITS.maxPlayers >= s.players.length);
@@ -129,7 +142,7 @@ test('полный цикл только по дедлайнам (никто н�
   let now = T0;
   let guard = 0;
   while (s.phase !== 'SUMMARY') {
-    assert.ok(guard++ < 10, 'матч должен закончиться за конечное число дедлайнов');
+    assert.ok(guard++ < 20, 'матч должен закончиться за конечное число дедлайнов');
     assert.equal(checkDeadlines(s, s.deadline - 1).changed, false);
     now = s.deadline;
     const r = checkDeadlines(s, now);
@@ -161,10 +174,10 @@ test('контр-пресет против намерения босса пом�
 
 test('поражение: босс не убит за 3 раунда', () => {
   let s = act(lobby(1), { type: 'START', userId: '101' }).state;
-  while (s.phase === 'ROOM') s = checkDeadlines(s, s.deadline).state;
+  while (s.phase === 'ROOM' || s.phase === 'INTERMISSION') s = checkDeadlines(s, s.deadline).state;
   s = JSON.parse(JSON.stringify(s));
   s.boss.hp = s.boss.maxHp = 99999;
-  while (s.phase === 'BOSS') s = checkDeadlines(s, s.deadline).state;
+  while (s.phase === 'BOSS' || s.phase === 'INTERMISSION') s = checkDeadlines(s, s.deadline).state;
   assert.equal(s.outcome, 'DEFEAT');
   assert.equal(s.history.filter((h) => h.phase === 'BOSS').length, 3);
 });
@@ -214,7 +227,8 @@ test('устаревшая кнопка и клик после дедлайна 
   // дедлайн прошёл: reduce сам закрывает фазу и возвращает новое состояние вместе с ошибкой
   const late = reduce(s, { type: 'VOTE', userId: '101', choice: 'A', phaseSeq: s.phaseSeq }, s.deadline + 1);
   assert.equal(late.error.code, 'STALE');
-  assert.equal(late.state.step, s.step + 1);
+  assert.equal(late.state.phase, 'INTERMISSION', 'после дедлайна наступает перерыв, а не сразу новая фаза');
+  assert.equal(late.state.next.step, s.step + 1);
   assert.ok(late.events.some((e) => e.type === 'DEADLINE'));
 });
 
@@ -223,7 +237,7 @@ test('вход посреди рейда: можно в комнатах, нел
   s = act(s, { type: 'JOIN', userId: '103', name: 'Late', arch: 'SPARK' }).state;
   assert.equal(s.players.length, 3);
   assert.equal(reduce(s, { type: 'JOIN', userId: '103', arch: 'GUARD' }, T0).error.code, 'WRONG_PHASE');
-  while (s.phase === 'ROOM') s = checkDeadlines(s, s.deadline).state;
+  while (s.phase === 'ROOM' || s.phase === 'INTERMISSION') s = checkDeadlines(s, s.deadline).state;
   assert.equal(reduce(s, { type: 'JOIN', userId: '104', arch: 'GUARD' }, T0).error.code, 'WRONG_PHASE');
 });
 
@@ -322,7 +336,7 @@ test('доска, личное меню и виджет укладываются
   s = act(s, { type: 'START', userId: '101' }).state;
   while (s.phase !== 'SUMMARY') { check(s); s = checkDeadlines(s, s.deadline).state; }
   check(s);
-  assert.deepEqual([...seen].sort(), ['BOSS', 'LOBBY', 'ROOM', 'SUMMARY']);
+  assert.deepEqual([...seen].sort(), ['BOSS', 'INTERMISSION', 'LOBBY', 'ROOM', 'SUMMARY']);
 });
 
 test('доска экранирует HTML в именах игроков', () => {
@@ -366,7 +380,7 @@ test('фазз: 300 матчей со случайными действиями 
 
 function toBoss(n = 2) {
   let s = act(lobby(n), { type: 'START', userId: '101' }).state;
-  while (s.phase === 'ROOM') s = checkDeadlines(s, s.deadline).state;
+  while (s.phase === 'ROOM' || s.phase === 'INTERMISSION') s = checkDeadlines(s, s.deadline).state;
   return s;
 }
 
@@ -387,7 +401,7 @@ test('приёмы: выбор, перезарядка на следующий �
   assert.equal(s.phase, 'BOSS');
   const seq = s.phaseSeq;
   s = act(s, { type: 'READY', userId: '102' }).state;
-  assert.equal(s.phaseSeq, seq + 1, 'раунд закрылся, когда оба готовы');
+  assert.ok(s.phaseSeq > seq, 'раунд закрылся, когда оба готовы');
   if (s.phase === 'BOSS') {
     assert.equal(s.players[0].skill, null, 'выбор раунда сбрасывается');
     assert.equal(s.players[0].skillCd, 1, 'приём отдыхает');
@@ -499,4 +513,32 @@ test('отчёт босса показывает HP слуг, доска их HP
   assert.equal(rep.boss.adds_state.length, rep.boss.adds);
   const lines = buildBoardViewModel(s).last?.lines.join('\n') ?? '';
   assert.match(lines, /Слуги пали|Слуг срублено/);
+});
+
+test('перерыв между раундами: итог сначала, новая фаза открывается по таймеру или когда все нажали «Дальше»', () => {
+  let s = act(lobby(2), { type: 'START', userId: '101' }).state;
+  const t0 = s.phaseStartedAt;
+  // оба сходили: комната закрылась, но новая ещё не открыта
+  let r = reduce(s, { type: 'ROOM_ACT', userId: '101', act: 'STRIKE' }, t0 + 1000);
+  r = reduce(r.state, { type: 'ROOM_ACT', userId: '102', act: 'COVER' }, t0 + 2000);
+  s = r.state;
+  assert.equal(s.phase, 'INTERMISSION');
+  assert.deepEqual(s.next, { phase: 'ROOM', step: 2 });
+  assert.equal(s.deadline, t0 + 2000 + content.MODES[s.mode].pauseMs);
+  assert.ok(r.events.some((e) => e.type === 'ROOM_RESOLVED') && r.events.some((e) => e.type === 'INTERMISSION'));
+  assert.ok(!r.events.some((e) => e.type === 'PHASE_OPENED'), 'сцена следующей комнаты ещё не открыта');
+  assert.equal(buildBoardViewModel(s).scene, null, 'на доске нет сцены, только итог');
+  assert.equal(reduce(s, { type: 'ROOM_ACT', userId: '101', act: 'STRIKE' }, t0 + 3000).error.code, 'WRONG_PHASE', 'ходы в перерыве выключены');
+  // «Дальше» от одного не открывает, от всех открывает сразу
+  let x = reduce(s, { type: 'NEXT', userId: '101' }, t0 + 3000);
+  assert.equal(x.state.phase, 'INTERMISSION');
+  x = reduce(x.state, { type: 'NEXT', userId: '102' }, t0 + 4000);
+  assert.equal(x.state.phase, 'ROOM');
+  assert.equal(x.state.step, 2);
+  assert.equal(x.state.deadline, t0 + 4000 + content.MODES[s.mode].roomMs, 'дедлайн новой фазы от её реального открытия');
+  assert.ok(x.events.some((e) => e.type === 'PHASE_OPENED' && e.needsGmScene));
+  // по таймеру
+  const t = checkDeadlines(s, s.deadline);
+  assert.equal(t.state.phase, 'ROOM');
+  assert.equal(t.state.deadline, s.deadline + content.MODES[s.mode].roomMs);
 });
