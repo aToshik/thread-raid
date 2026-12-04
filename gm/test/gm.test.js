@@ -238,3 +238,20 @@ test('лог не роняет игру', async () => {
   const a = await GM.getGMAction(roomReport, ctx, { disabled: true, log: () => { throw new Error('boom'); } });
   assert.equal(a.meta.source, 'fallback');
 });
+
+test('итог матча движка VICTORY/DEFEAT/CANCELLED', () => {
+  assert.equal(GM.normalizeOutcome('VICTORY'), 'WIN');
+  assert.equal(GM.normalizeOutcome('DEFEAT'), 'LOSS');
+  assert.equal(GM.normalizeOutcome('CANCELLED'), 'CANCELLED');
+  const win = GM.renderChronicle([roomReport], { names, outcome: 'VICTORY', match_id: 'x' });
+  assert.ok(GM.CHRONICLE_TEMPLATES.outcome_win.some((t) => win.includes(t.replace('{boss}', 'Архитектор Сбоев'))), win);
+  assert.ok(!/отступает|устоял|цел\./.test(win));
+  const cancel = GM.renderChronicle([roomReport], { names, outcome: 'CANCELLED', match_id: 'x' });
+  assert.ok(GM.CHRONICLE_TEMPLATES.outcome_cancelled.some((t) => cancel.includes(t.replace('{boss}', 'Архитектор Сбоев'))));
+});
+
+test('sat_out из отчёта движка считается пропуском хода', () => {
+  const r = { ...roomReport, fighters: fighters.map((f) => ({ ...f, sat_out: f.user_id === 'u2' })) };
+  const req = GM.buildGMInput(r, { ...ctx, voters: undefined });
+  assert.ok(req.input.facts.includes('p2:NO_VOTE'));
+});

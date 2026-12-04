@@ -6,5 +6,5 @@ export { clean, fit, isRussian, isOffensive, escapeHtml, utf8Bytes } from './val
 export {
   GM_DEFAULTS, deriveFacts, buildGMInput, pickFallbackScene, fallbackRoast, validateScene,
   callClaude, getGMScene, toEngineAction, getGMAction, warmupGM, substituteNames,
-  chronicleStats, renderChronicle, getEpilogue, buildCallbackData, modifierLine, choiceButtonText,
+  chronicleStats, renderChronicle, normalizeOutcome, getEpilogue, buildCallbackData, modifierLine, choiceButtonText,
 } from './gm.js';

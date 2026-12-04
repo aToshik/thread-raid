@@ -41,7 +41,7 @@ export function deriveFacts(report, tokenOf, voters) {
     else if (f.preset === 'AGGRO' && hpShare < 0.35) add('AGGRO_LOW_HP', p);
     if (f.archetype === 'SPARK' && f.preset === 'AGGRO') add('SPARK_AGGRO', p);
     if (f.archetype === 'GUARD' && f.preset === 'AGGRO') add('GUARD_AGGRO', p);
-    if (Array.isArray(voters) && report.phase === 'ROOM' && !voters.includes(f.user_id)) add('NO_VOTE', p);
+    if (f.sat_out || (Array.isArray(voters) && report.phase === 'ROOM' && !voters.includes(f.user_id))) add('NO_VOTE', p);
     if (!f.downed && (f.dmg_dealt || 0) === 0 && f.archetype !== 'SPARK') add('ZERO_DAMAGE', p);
     if (f.countered) add('COUNTERED', p);
   }
@@ -387,18 +387,27 @@ export function chronicleStats(reports = []) {
   return { list, downs, bossRounds, countered, route, mvp: top('dmg'), healer: top('heal'), tank: top('taken') };
 }
 
+// Итог матча движка: 'VICTORY' | 'DEFEAT' | 'CANCELLED'; итог раунда: 'WIN' | 'LOSS'.
+export function normalizeOutcome(o) {
+  const v = String(o || '').toUpperCase();
+  if (v === 'VICTORY' || v === 'WIN') return 'WIN';
+  if (v === 'CANCELLED' || v === 'CANCELED') return 'CANCELLED';
+  return 'LOSS';
+}
+
 export function renderChronicle(reports, ctx = {}) {
   const T = CHRONICLE_TEMPLATES;
   const st = chronicleStats(reports);
   const boss = ctx.boss_name || DEFAULT_BOSS_NAME;
   const lastOutcome = [...reports].reverse().find((r) => r && r.phase === 'BOSS');
-  const outcome = ctx.outcome || (lastOutcome && lastOutcome.outcome) || 'LOSS';
+  const outcome = normalizeOutcome(ctx.outcome || (lastOutcome && lastOutcome.outcome));
   const seed = (ctx.match_id || 'm') + ':summary';
   const name = (uid) => fit(clean(ctx.names && ctx.names[uid]) || 'Кто-то', LIMITS.name);
   const fill = (s, v) => s.replace(/\{(\w+)\}/g, (_, k) => (v[k] ?? ''));
 
   const lines = [fill(T.header, { boss })];
-  lines.push(fill(pick(outcome === 'WIN' ? T.outcome_win : T.outcome_loss, seed, 'outcome'), { boss }));
+  const outcomeLines = { WIN: T.outcome_win, LOSS: T.outcome_loss, CANCELLED: T.outcome_cancelled }[outcome];
+  lines.push(fill(pick(outcomeLines, seed, 'outcome'), { boss }));
   if (st.mvp) lines.push(fill(T.mvp_damage, { name: name(st.mvp.user_id), value: st.mvp.dmg }));
   if (st.healer) lines.push(fill(T.top_heal, { name: name(st.healer.user_id), value: st.healer.heal }));
   if (st.tank && st.list.length > 1) lines.push(fill(T.top_tank, { name: name(st.tank.user_id), value: st.tank.taken }));
@@ -416,7 +425,7 @@ export async function getEpilogue(reports, ctx = {}, opts = {}) {
   const ids = st.list.map((s) => s.user_id).slice(0, TOKENS.length);
   const tokens = {}; const by = {};
   ids.forEach((u, i) => { tokens[TOKENS[i]] = u; by[u] = TOKENS[i]; });
-  const outcome = ctx.outcome || 'LOSS';
+  const outcome = normalizeOutcome(ctx.outcome);
   const input = {
     outcome,
     boss: ctx.boss_name || DEFAULT_BOSS_NAME,
