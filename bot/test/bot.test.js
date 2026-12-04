@@ -174,13 +174,30 @@ test('HTML виджета укладывается в лимиты Telegram и �
     const vm = buildBoardViewModel(st);
     const pd = buildWidgetPublicData(st, vm);
     assert.ok(utf8Bytes(pd) <= 1024, `public_data ${utf8Bytes(pd)}`);
-    const app = { innerHTML: '', querySelectorAll: () => [] };
-    const doc = { getElementById: (id) => (id === 'app' ? app : { style: {} }) };
-    const W = { chatData: buildWidgetChatData(st), publicData: pd, viewer: { id: 2 }, onEvent() {}, ready() {}, request: async () => ({ result: 'ok' }) };
-    new Function('window', 'document', 'setTimeout', 'clearTimeout', script)({ TelegramWidget: W }, doc, () => 0, () => {});
-    assert.ok(app.innerHTML.includes('<h1>'), `фаза ${st.phase}`);
-    if (st.phase === 'ROOM') assert.match(app.innerHTML, /data-c="VA"/);
-    if (st.phase === 'BOSS') { assert.match(app.innerHTML, /Готовит/); assert.doesNotMatch(app.innerHTML, /Лучший ответ/); }
+    const cdJson = buildWidgetChatData(st);
+    assert.ok(utf8Bytes(cdJson) <= 1024, `chat_data ${utf8Bytes(cdJson)}`);
+    const clicks = [];
+    const app = { innerHTML: '', querySelectorAll: () => clicks };
+    const ctx = new Proxy({}, { get: (t, k) => (k in t ? t[k] : () => ({ addColorStop() {} })), set: (t, k, v) => { t[k] = v; return true; } });
+    const els = { app, c: { getContext: () => ctx, clientWidth: 340 } };
+    const doc = { getElementById: (id) => els[id] ?? (els[id] = { style: {}, textContent: '', innerHTML: '' }) };
+    const W = { chatData: cdJson, publicData: pd, viewer: { id: 2 }, onEvent() {}, ready() {}, request: async () => ({ result: 'ok' }) };
+    new Function('window', 'document', 'setInterval', 'setTimeout', 'clearTimeout', script)({ TelegramWidget: W }, doc, () => 0, () => 0, () => {});
+    if (st.phase === 'LOBBY') assert.match(app.innerHTML, /Начать рейд/);
+    if (st.phase === 'ROOM' || st.phase === 'BOSS') {
+      assert.match(app.innerHTML, /Действие/, `кнопка действия, фаза ${st.phase}`);
+      if (st.phase === 'BOSS' && st.boss.intent) assert.match(app.innerHTML, /⚠️/);
+      // «⚔️ Действие» открывает экран действий без сети
+      const open = { getAttribute: () => '', className: 'rd', set disabled(v) {} };
+      clicks.push(open); app.innerHTML = '';
+      new Function('window', 'document', 'setInterval', 'setTimeout', 'clearTimeout', script)({ TelegramWidget: W }, doc, () => 0, () => 0, () => {});
+      open.onclick();
+      assert.match(app.innerHTML, /Стойка/, `экран действий, фаза ${st.phase}`);
+      assert.match(app.innerHTML, /Назад/);
+      if (st.phase === 'ROOM') assert.match(app.innerHTML, /data-c="O[A-Z_]+"/);
+      if (st.phase === 'BOSS') assert.match(app.innerHTML, /data-c="K1"/);
+      clicks.length = 0;
+    }
   }
 });
 
