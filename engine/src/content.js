@@ -6,10 +6,10 @@ export const SCHEMA_VERSION = 1;
 
 /** Тайминги фаз (мс). Дедлайн мягкий: фаза закрывается раньше, когда походили все. */
 export const MODES = {
-  FAST: { lobbyMs: 5 * 60e3, roomMs: 3 * 60e3, bossMs: 3 * 60e3 },
-  DAILY: { lobbyMs: 2 * 3600e3, roomMs: 2 * 3600e3, bossMs: 2 * 3600e3 },
+  FAST: { lobbyMs: 5 * 60e3, roomMs: 3 * 60e3, bossMs: 3 * 60e3, pauseMs: 40e3 },
+  DAILY: { lobbyMs: 2 * 3600e3, roomMs: 2 * 3600e3, bossMs: 2 * 3600e3, pauseMs: 5 * 60e3 },
   /** «Вылазка дня»: короткая сессия на 5–10 минут, 2 комнаты и мини-босс. Лобби долгое: друзья подтягиваются в течение дня. */
-  SORTIE: { lobbyMs: 2 * 3600e3, roomMs: 4 * 60e3, bossMs: 4 * 60e3, rooms: 2, bossRounds: 2, bossHpMult: 0.65 },
+  SORTIE: { lobbyMs: 2 * 3600e3, roomMs: 4 * 60e3, bossMs: 4 * 60e3, pauseMs: 40e3, rooms: 2, bossRounds: 2, bossHpMult: 0.65 },
 };
 
 export const LIMITS = {

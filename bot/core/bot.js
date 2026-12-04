@@ -33,8 +33,6 @@ export const DEFAULT_CONFIG = Object.freeze({
   tzOffsetMin: 180,
   sweepLimit: 20,
   /** Баннер смены фазы: сколько висит, и сколько доска ждёт после него (только где есть интервал, deferBoard). */
-  /** Карточка итога раунда висит дольше короткого баннера старта: её читают. */
-  resultTtlMs: 30e3,
   bannerTtlMs: 5500,
   bannerHoldMs: 2500,
   /** Личное меню игрока удаляется само через это время или при смене фазы. */
@@ -44,8 +42,8 @@ export const DEFAULT_CONFIG = Object.freeze({
 const escHtml = (x) => String(x).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
 /**
- * Карточка смены фазы. После комнаты или раунда босса это «Итог раунда»: результат, вклад каждого,
- * слуги босса, подкол GM и куда отряд идёт дальше. Для старта рейда короткий баннер. null — не нужна.
+ * Короткий баннер при открытии комнаты или раунда: нужен ради уведомления, через несколько секунд удаляется.
+ * Итог раунда сюда не входит: его показывает сама доска в перерыве (фаза INTERMISSION). null — баннер не нужен.
  */
 export function phaseBanner(s) {
   if (s.phase !== 'ROOM' && s.phase !== 'BOSS') return null;
@@ -53,12 +51,7 @@ export function phaseBanner(s) {
     ? `🚪 Комната ${s.step} из ${s.rooms ?? content.LIMITS.rooms}`
     : `💀 Босс · раунд ${s.step} из ${s.bossRounds ?? content.LIMITS.bossRounds}`;
   const title = s.scene?.title ? `\n«${escHtml(s.scene.title)}»` : '';
-  const lr = s.lastResult?.report;
-  if (!lr) return { text: `⚔️ Рейд начался!\n\n<b>${next}</b>${title}`, ttl: 'short' };
-  const vm = buildBoardViewModel(s);
-  const roast = vm.roast ? `\n🎙 <i>${escHtml(vm.roast)}</i>` : '';
-  const card = `📜 <b>${escHtml(vm.last.title)}</b>\n${vm.last.lines.map(escHtml).join('\n')}${roast}`;
-  return { text: `${card}\n\n<b>${next}</b>${title}`, ttl: 'result' };
+  return { text: `${s.lastResult ? '' : '⚔️ Рейд начался!\n\n'}<b>${next}</b>${title}`, ttl: 'short' };
 }
 
 /** Текст всплывашки «📜 Итог»: помещается в 200 символов. */
@@ -81,6 +74,7 @@ const ACK = {
   JOIN: (a) => { const x = content.ARCHETYPES[a.arch]; return `Ты в отряде: ${x.emoji} ${x.label}, ${x.desc}. ${x.passive}`; },
   LEAVE: () => 'Ты вышел из отряда',
   START: () => 'Рейд начинается!',
+  NEXT: () => 'Принято. Ждём остальных',
   CANCEL: () => 'Рейд отменён',
   PRESET: (a) => { const x = content.PRESETS[a.preset]; return `Стойка ${x.emoji} ${x.label}: ${x.desc} (${x.hint})`; },
   VOTE: () => 'Выбор принят',
@@ -512,13 +506,13 @@ export function createBot(deps) {
    */
   async function queueBait(row, old, events) {
     const s = row.state;
-    if (s.phaseSeq === old.phaseSeq || (s.phase !== 'ROOM' && s.phase !== 'BOSS')) return;
+    if (s.phaseSeq === old.phaseSeq || s.phase !== 'INTERMISSION') return;
     if (row.meta.baitSeq === s.phaseSeq) return;
     const names = Object.fromEntries(s.players.map((p) => [p.id, p.name]));
     const fighters = s.lastResult?.report?.fighters ?? [];
     const row2t = (p, extra) => ({ user_id: p.id, archetype: p.arch, preset: p.preset, hp: p.hp, max_hp: p.maxHp, ...extra });
     let kind = null; let targets = [];
-    if (events.some((e) => e.type === 'DEADLINE')) {
+    if (events.some((e) => e.type === 'DEADLINE' && e.phase !== 'INTERMISSION')) {
       const afkIds = new Set(fighters.filter((f) => f.acted === false && !f.sat_out).map((f) => f.user_id));
       targets = s.players.filter((p) => afkIds.has(p.id)).map((p) => row2t(p, { afk: true }));
       if (targets.length) kind = 'AFK';
@@ -689,7 +683,7 @@ export function createBot(deps) {
     if (r.ok) {
       row.meta.banner = null;
       // карточки итогов могут накладываться, если фазы идут быстро: у каждой своё время удаления
-      row.meta.bannerMsgs = [...(row.meta.bannerMsgs ?? []), { id: r.result.message_id, deleteAt: now() + (bn.ttl === 'result' ? cfg.resultTtlMs : cfg.bannerTtlMs) }];
+      row.meta.bannerMsgs = [...(row.meta.bannerMsgs ?? []), { id: r.result.message_id, deleteAt: now() + cfg.bannerTtlMs }];
       if (cfg.deferBoard) row.board.holdUntil = now() + cfg.bannerHoldMs;
     } else if (r.error_code !== 429) {
       log({ event: 'banner_failed', chatId: row.chatId, code: r.error_code, description: r.description });
