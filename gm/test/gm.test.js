@@ -255,3 +255,41 @@ test('sat_out из отчёта движка считается пропуско
   const req = GM.buildGMInput(r, { ...ctx, voters: undefined });
   assert.ok(req.input.facts.includes('p2:NO_VOTE'));
 });
+
+// --- сюжет рейда ---
+const story = {
+  arc_id: 'CANDLES', title: 'Свечи Серого Брода', hook: 'Гаснут свечи.', boss: { name: 'Король-лич', motive: 'Хочет вспомнить лицо.' },
+  so_far: ['У гоблинов нашли письмо.'], secrets_found: 0, stage: 'rising',
+  beat: { title: 'Оружейная мёртвых', text: 'Скелеты-лучники стерегут стойки.', enemy: 'DRONE', modifier: 'MOD_OVERCHARGE' },
+};
+
+test('сюжет: блок story уходит в запрос к LLM, имена игроков не уходят', () => {
+  const req = GM.buildGMInput(roomReport, { ...ctx, story });
+  assert.equal(req.input.story.beat.title, 'Оружейная мёртвых');
+  assert.ok(!JSON.stringify(req.input).includes('Алекс'));
+  assert.ok(!('story' in GM.buildGMInput(roomReport, ctx).input));
+});
+
+test('сюжет: при сбое LLM берётся текст бита из арки, а не общий запасной пул', async () => {
+  const req = GM.buildGMInput(roomReport, { ...ctx, story });
+  const out = await GM.getGMScene(req, { disabled: true });
+  assert.equal(out.source, 'fallback');
+  assert.equal(out.scene.title, 'Оружейная мёртвых');
+  assert.equal(out.scene.text, 'Скелеты-лучники стерегут стойки.');
+  assert.equal(out.scene.modifier_id, 'MOD_OVERCHARGE');
+  assert.equal(out.scene.choices.length, 2);
+});
+
+test('сюжет: плохое поле от LLM чинится текстом бита', () => {
+  const req = GM.buildGMInput(roomReport, { ...ctx, story });
+  const { scene, repairs } = GM.validateScene({ ...goodLLM, scene_text: '' }, req);
+  assert.ok(repairs.includes('text:empty'));
+  assert.equal(scene.text, 'Скелеты-лучники стерегут стойки.');
+});
+
+test('сюжет: хроника показывает арку, биты и финал', () => {
+  const text = GM.renderChronicle([roomReport], { names, outcome: 'VICTORY', match_id: 'm', story: { title: 'Свечи Серого Брода', lines: ['Бит один.', 'Бит два.'], ending: 'Лич рассыпается.' } });
+  assert.match(text, /Свечи Серого Брода/);
+  assert.match(text, /• Бит один\./);
+  assert.match(text, /Лич рассыпается\./);
+});

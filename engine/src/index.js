@@ -5,3 +5,4 @@ export { encodeButton, decodeButton, buttonToAction, utf8Bytes, MAX_BYTES } from
 export { renderBoardHtml, renderPersonalHtml, renderWidgetCaption, bar, formatDeadline } from './render-text.js';
 export { simulateFight, combineEffects } from './combat.js';
 export * as content from './content.js';
+export { ARCS, ARC_IDS, storyContext, buildStory, beatLine, pickArcId } from './arcs.js';

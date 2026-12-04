@@ -9,7 +9,7 @@
 // api(method, params) -> Promise<{ok, result?, error_code?, description?, parameters?}>, не бросает.
 import {
   createMatch, reduce, checkDeadlines, buildBoardViewModel, buildPersonalViewModel,
-  renderBoardHtml, renderPersonalHtml, buttonToAction, decodeButton, ERRORS, content,
+  renderBoardHtml, renderPersonalHtml, buttonToAction, decodeButton, ERRORS, content, storyContext, ARCS,
 } from '../../engine/src/index.js';
 import { getGMAction, getEpilogue, renderChronicle, warmupGM, getBait } from '../../gm/index.js';
 import {
@@ -54,7 +54,8 @@ export function phaseBanner(s) {
     : `💀 Босс · раунд ${s.step} из ${s.bossRounds ?? content.LIMITS.bossRounds}`;
   const title = s.scene?.title ? `\n«${escHtml(s.scene.title)}»` : '';
   const lr = s.lastResult?.report;
-  if (!lr) return { text: `⚔️ Рейд начался!\n\n<b>${next}</b>${title}`, ttl: 'short' };
+  const hook = ARCS[s.arc?.id]?.hook;
+  if (!lr) return { text: `⚔️ Рейд начался!${hook ? `\n📖 <b>${escHtml(ARCS[s.arc.id].title)}</b>: ${escHtml(hook)}` : ''}\n\n<b>${next}</b>${title}`, ttl: hook ? 'result' : 'short' };
   const vm = buildBoardViewModel(s);
   const roast = vm.roast ? `\n🎙 <i>${escHtml(vm.roast)}</i>` : '';
   const card = `📜 <b>${escHtml(vm.last.title)}</b>\n${vm.last.lines.map(escHtml).join('\n')}${roast}`;
@@ -563,6 +564,7 @@ export function createBot(deps) {
       match_id: s.matchId,
       phaseSeq: s.phaseSeq,
       boss_name: s.boss?.name ?? content.BOSS.name,
+      story: storyContext(s, { phase: s.phase, step: s.step, intent: s.boss?.intent }),
       boss_hp_pct: s.boss ? Math.round((100 * s.boss.hp) / s.boss.maxHp) : undefined,
       recent_modifiers: s.history.map((r) => r.modifier_id).slice(-3),
       recent_titles: row.meta.recentTitles,
@@ -582,7 +584,7 @@ export function createBot(deps) {
     const s = row.state;
     if (s.outcome === 'CANCELLED' && !s.history.length) return;
     const names = Object.fromEntries(s.players.map((p) => [p.id, p.name]));
-    const ctx = { names, outcome: s.outcome, match_id: s.matchId, boss_name: s.boss?.name ?? content.BOSS.name };
+    const ctx = { names, outcome: s.outcome, match_id: s.matchId, boss_name: s.boss?.name ?? content.BOSS.name, story: s.summary?.story };
     let epilogue;
     try { epilogue = (await getEpilogue(s.history, ctx, gmOpts)).epilogue; } catch { /* шаблон */ }
     const text = renderChronicle(s.history, { ...ctx, epilogue });

@@ -273,8 +273,11 @@ test('смена фазы: баннер отдельным сообщением,
   const banner = h.calls.find((c) => c.method === 'sendMessage' && /Комната 1 из 3/.test(c.params.text || ''));
   assert.ok(banner, 'баннер комнаты 1');
   assert.equal((await h.row()).meta.bannerMsgs[0].id > 0, true);
+  assert.match(banner.params.text, /📖/, 'в карточке старта есть завязка сюжета');
   h.advance(6000); await h.bot.sweep();
-  assert.ok(h.calls.some((c) => c.method === 'deleteMessage'), 'баннер старта удалён за ~5,5 с');
+  assert.ok(!h.calls.some((c) => c.method === 'deleteMessage'), 'завязку успевают прочесть: карточка живёт как итог раунда');
+  h.advance(30000); await h.bot.sweep();
+  assert.ok(h.calls.some((c) => c.method === 'deleteMessage'), 'карточка старта удалена');
   assert.equal((await h.row()).meta.bannerMsgs.length, 0);
 });
 
