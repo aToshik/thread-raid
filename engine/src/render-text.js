@@ -32,6 +32,7 @@ export function renderBoardHtml(vm, opts = {}) {
     L.push(`<blockquote expandable><b>📜 ${esc(vm.last.title)}</b>\n${vm.last.lines.map(esc).join('\n')}${roast}</blockquote>`);
   }
   L.push(`<b>${esc(vm.header.title)}</b>`);
+  if (vm.story && (vm.phase === 'LOBBY' || (vm.phase === 'ROOM' && vm.step === 1 && !vm.last))) L.push(`📖 <b>${esc(vm.story.title)}</b>: ${esc(vm.story.hook)}`);
   if (vm.scene && vm.phase !== 'SUMMARY') {
     L.push(`${vm.scene.voice === 'llm' ? '🎙 <b>Мастер:</b> ' : ''}<i>${esc(vm.scene.text)}</i>`);
     if (vm.scene.modifier.id !== 'MOD_NONE') L.push(`${vm.scene.modifier.icon ?? '🌀'} <b>${esc(vm.scene.modifier.label)}</b>: ${esc(vm.scene.modifier.desc)}`);

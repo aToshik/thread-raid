@@ -61,8 +61,9 @@ export function renderBoardRich(vm, opts = {}) {
     out.push('<hr/>');
   }
 
-  // 2. Что происходит
+  // 2. Что происходит. Завязка сюжета висит в лобби и в первой комнате
   out.push(`<h3>${heading(vm)}</h3>`);
+  if (vm.story && (vm.phase === 'LOBBY' || (vm.phase === 'ROOM' && vm.step === 1 && !vm.last))) out.push(`<blockquote>📖 <b>${esc(vm.story.title)}</b><br/>${esc(vm.story.hook)}</blockquote>`);
   if (vm.scene && vm.phase !== 'SUMMARY') {
     out.push(`<blockquote>${vm.scene.voice === 'llm' ? '🎙 <b>Мастер:</b> ' : ''}<i>${esc(vm.scene.text)}</i></blockquote>`);
     if (vm.scene.modifier.id !== 'MOD_NONE') out.push(p(`${vm.scene.modifier.icon ?? '🌀'} <b>${esc(vm.scene.modifier.label)}</b>: ${esc(vm.scene.modifier.desc)}`));
@@ -70,7 +71,7 @@ export function renderBoardRich(vm, opts = {}) {
   if (vm.phase === 'LOBBY') {
     out.push(p(vm.daily
       ? `Одна общая вылазка в сутки: у всех чатов те же комнаты и тот же босс. ${vm.limits.rooms} комнаты и мини-босс, минут на 10. Выберите класс:`
-      : 'Кооперативный рейд на Короля-лича: три комнаты подземелья и бой с боссом. Выберите класс:'));
+      : `Кооперативный рейд: ${vm.limits.rooms} комнаты подземелья и бой с боссом. Выберите класс:`));
     out.push(`<ul>${Object.values(content.ARCHETYPES).map((a) => `<li>${a.emoji} <b>${esc(a.label)}</b>: ${esc(a.desc)}</li>`).join('')}</ul>`);
   }
   if (vm.boss && vm.phase !== 'LOBBY') {

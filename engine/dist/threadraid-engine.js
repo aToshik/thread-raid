@@ -246,6 +246,296 @@ const SECRET_PATHS = {
   R07: { label: 'Обойти капли по карнизу', when: { action: 'SCOUT', min: 1 }, effects: [{ op: 'enemy_hp_mult', value: -0.06 }, { op: 'reward_add', value: 0.04 }] },
 };
 
+// ---- src/arcs.js
+// Сюжеты рейда (арки). Чистые данные: движок только читает их (см. engine/CONTENT.md, раздел «Сюжеты»).
+//
+// Арка связывает рейд в историю: завязка (hook) → комнаты с нарастанием (beats) → мотив босса → финал.
+// Лимиты (проверяет validateContent): title ≤ 36, любой текст ≤ 140 символов.
+//
+// {
+//   title, hook,
+//   boss:  { name, emoji, adds, motive, omens: { SMASH, BULWARK, CHANNEL } }  // механика босса общая, меняются имя и подача
+//   beats: [3 сцены по нарастанию: 0 — завязка, 1 — поворот, 2 — подступ к боссу]
+//     { artTag, enemy, modifier, title, text,                   // сцена комнаты; enemy/modifier из ENEMIES/MODIFIERS
+//       secret: { label, when, effects },                       // тайный путь, его открывает разведка (как в SECRET_PATHS)
+//       win, found, loss }                                      // сюжетный бит после комнаты: победа / победа через тайный путь / провал
+//   sortie: [0, 2],                                             // какие биты берёт «Вылазка дня» (2 комнаты)
+//   ending: { win, winTrue, loss }                              // winTrue — если открыто ≥ 2 тайных путей («вся правда»)
+// }
+//
+// Решение игроков влияет на сюжет: тайный путь меняет бит комнаты (found вместо win), а число найденных
+// путей решает, какой финал победы увидит отряд.
+
+const SECRET = (label, hp = -0.06) => ({ label, when: { action: 'SCOUT', min: 1 }, effects: [{ op: 'enemy_hp_mult', value: hp }, { op: 'reward_add', value: 0.04 }] });
+
+const ARCS = {
+  CANDLES: {
+    title: 'Свечи Серого Брода',
+    hook: 'В Сером Броде гаснут свечи, а с ними и память жителей. След ведёт в склеп под часовней.',
+    boss: {
+      name: 'Король-лич', emoji: '💀', adds: 'Костяной слуга',
+      motive: 'Лич забыл своё лицо и крадёт пламя свечей: надеется вспомнить его по чужим воспоминаниям.',
+      omens: {
+        SMASH: 'Свечи у трона гаснут разом. В темноте лич поднимает посох, и что-то тяжёлое вот-вот упадёт.',
+        BULWARK: 'Лич кутается в кости, как в плащ. Между рёбер мерцает огарок: туда и надо бить.',
+        CHANNEL: 'Лич шепчет над украденным пламенем, раны затягиваются. Прервите ритуал, пока он не вспомнил.',
+      },
+    },
+    beats: [
+      { artTag: 'crypt', enemy: 'RAT', modifier: 'MOD_ACID_MIST', title: 'Склеп под часовней',
+        text: 'В склепе чадят огарки. Гоблины таскают мешки со свечами, будто их кто-то послал.',
+        secret: SECRET('Спустить воду и найти ход'),
+        win: 'У гоблинов нашли письмо: «Всё пламя Брода к трону». Кто-то собирает свечи.',
+        found: 'Тайный ход ведёт вниз: по нему носят свечи к трону. Кто-то собирает пламя.',
+        loss: 'Гоблины ушли с мешками. Свечей в Броде стало ещё меньше.' },
+      { artTag: 'armory', enemy: 'DRONE', modifier: 'MOD_OVERCHARGE', title: 'Оружейная мёртвых',
+        text: 'Скелеты-лучники стерегут стойки. На каждом щите огарок: стража забыла, кого защищает.',
+        secret: SECRET('Обрушить стойки на стражу'),
+        win: 'На щитах стёрто имя, но герб остался: стража служила королю этих земель.',
+        found: 'В тайнике дневник короля: «Я забываю лицо. Чужие свечи помогают вспомнить».',
+        loss: 'Стража не пустила вас к дневнику. Герб на щитах прочесть не вышло.' },
+      { artTag: 'gate', enemy: 'GOLEM', modifier: 'MOD_IRON_WALL', title: 'Зал пустых портретов',
+        text: 'Каменный страж у дверей трона. С портретов на стенах стёрты лица, как и у лича.',
+        secret: SECRET('Пройти лазом за портретом', -0.15),
+        win: 'Двери трона распахнуты. За ними горят все свечи Брода, и трон ждёт хозяина.',
+        found: 'Из лаза виден трон: лич смотрит в зеркало и не узнаёт отражение. Свечи горят вокруг.',
+        loss: 'Голем отбросил вас от дверей. Лич за ними уже почти вспомнил.' },
+    ],
+    sortie: [0, 2],
+    ending: {
+      win: 'Лич рассыпается, свечи вспыхивают разом. Серый Брод вспоминает всё, кроме того, где оставил ключи.',
+      winTrue: 'Вы возвращаете личу лицо из дневника. Он рассыпается с улыбкой, свечи Брода вспыхивают сами.',
+      loss: 'Лич задувает последнюю свечу. Серый Брод забывает, что вы вообще приходили.',
+    },
+  },
+
+  SWAMP: {
+    title: 'Корона из трясины',
+    hook: 'Рыбаки Гнилой Гати пропадают у воды и возвращаются с короной на голове. Огоньки ведут в болото.',
+    boss: {
+      name: 'Королева трясины', emoji: '👑', adds: 'Болотный упырь',
+      motive: 'Утонувшая королева хочет вернуть трон: каждый заблудившийся на гати получает венец и служит ей.',
+      omens: {
+        SMASH: 'Вода у трона вздымается стеной. Королева поднимает руку, и трясина готова обрушиться на отряд.',
+        BULWARK: 'Королева прячется за корнями, как за частоколом. Лишь в одном месте они расходятся.',
+        CHANNEL: 'Королева пьёт из болота силу, венец светится. Пока она пьёт, стоит открытой: бейте!',
+      },
+    },
+    beats: [
+      { artTag: 'swamp', enemy: 'WISP', modifier: 'MOD_ACID_MIST', title: 'Огни над гатью',
+        text: 'Огоньки манят с гати в трясину. На ветках висят рыбацкие шапки, и ни одной головы под ними.',
+        secret: SECRET('Идти за огоньками по кочкам'),
+        win: 'Огоньки погасли. На кочке обронённый венец из тины, и он тёплый.',
+        found: 'По кочкам вы дошли до тропы, которой пользуются сами огни. Она ведёт к венцам.',
+        loss: 'Огоньки утащили вас в трясину и выплюнули назад. Рыбаки остались там.' },
+      { artTag: 'bridge', enemy: 'RAT', modifier: 'MOD_OVERCHARGE', title: 'Мост из рёбер',
+        text: 'Гоблины-налётчики сторожат мост из гнилых брёвен. Они в венцах и требуют пошлину.',
+        secret: SECRET('Пробраться под мостом'),
+        win: 'Венцы гоблинов сходятся в один узор. Это карта к острову, где сидит хозяйка.',
+        found: 'Под мостом сундук с венцами. Каждый подписан именем рыбака. Королева ведёт счёт.',
+        loss: 'Гоблины забрали пошлину и ваши запасы. Остров на карте уже не отыскать.' },
+      { artTag: 'mine', enemy: 'GOLEM', modifier: 'MOD_IRON_WALL', title: 'Корни у острова',
+        text: 'Корневой голем стережёт остров. Из его ветвей свисают венцы, и он шепчет чьи-то имена.',
+        secret: SECRET('Обойти корни по карнизу', -0.15),
+        win: 'Голем рухнул. На острове трон, а на нём пустой венец, самый большой.',
+        found: 'С карниза видно трон: королева считает венцы и ждёт последнего. Для вас оставлен венец.',
+        loss: 'Корни отбросили вас от острова. Венец на троне стал на один больше.' },
+    ],
+    sortie: [0, 2],
+    ending: {
+      win: 'Королева тонет в собственной трясине, венцы спадают с рыбаков. На Гнилой Гати снова клюёт.',
+      winTrue: 'Вы возвращаете рыбакам их имена с венцов. Королева тонет без подданных, а гать сохнет.',
+      loss: 'Королева надевает на вас венцы. Гнилая Гать получила новых подданных.',
+    },
+  },
+
+  MOUNTAIN: {
+    title: 'Сердце горы',
+    hook: 'Гора под Каменным Яром трескается, и по ночам из шахт доносится стук. Старатели не вернулись.',
+    boss: {
+      name: 'Каменный король', emoji: '⛰', adds: 'Каменный осколок',
+      motive: 'Король держит гору, чтобы она не рухнула, и кормит её сердце людьми. Сердцу всё мало.',
+      omens: {
+        SMASH: 'Потолок зала осыпается, король поднимает кулак размером с повозку. Гора вот-вот обрушится.',
+        BULWARK: 'Король нарастает камнем, как бронёй. Лишь в трещине на груди видна жилка света.',
+        CHANNEL: 'Сердце горы бьётся громче, и трещины на короле зарастают. Прервите это, пока гора не окрепла!',
+      },
+    },
+    beats: [
+      { artTag: 'mine', enemy: 'GOLEM', modifier: 'MOD_ACID_MIST', title: 'Ядовитые копи',
+        text: 'В заброшенных копях капает яд. Голем стучит киркой в стену, будто ищет что-то внутри.',
+        secret: SECRET('Обойти капли по карнизу'),
+        win: 'Голем выбил из стены ржавую табличку: «Держите гору. Кормите сердце».',
+        found: 'За жилой нашёлся старый проход. На стене рисунки: люди идут в гору и не выходят.',
+        loss: 'Голем завалил проход. Табличку на стене прочесть не удалось.' },
+      { artTag: 'bridge', enemy: 'RAT', modifier: 'MOD_OVERCHARGE', title: 'Мост над провалом',
+        text: 'Над провалом скрипит мост. Гоблины-старатели в панике: говорят, гора проголодалась.',
+        secret: SECRET('Спуститься по вороту'),
+        win: 'Гоблины рассказали: король вынул сердце горы и держит у себя, а людей берёт для него.',
+        found: 'Внизу штольня старателей. Они живы: король кормит гору рудой, но сердцу нужны люди.',
+        loss: 'Гоблины бежали, и вы остались без проводника. В темноте стук стал громче.' },
+      { artTag: 'gate', enemy: 'DRONE', modifier: 'MOD_NONE', title: 'Зал сердца',
+        text: 'Скелеты-старатели молча долбят стену. В зале гудит сердце горы, и пол дрожит в такт.',
+        secret: SECRET('Зайти со штольни'),
+        win: 'Скелеты упали. Сердце горы бьётся за порогом, а рядом на троне король.',
+        found: 'Из штольни видно сердце горы: оно в трещинах. Король держит их камнем и своими руками.',
+        loss: 'Скелеты оттеснили вас от зала. Сердце за стеной забилось быстрее.' },
+    ],
+    sortie: [0, 2],
+    ending: {
+      win: 'Король рассыпается, но гора стоит: сердце бьётся ровно. В Каменном Яре вернулись старатели.',
+      winTrue: 'Вы нашли трещины в сердце и залатали их. Король уходит с миром, гора не рухнет и без людей.',
+      loss: 'Гора вздыхает и обрушивает шахту. Старатели остались внутри, и вы тоже.',
+    },
+  },
+
+  KNIGHT: {
+    title: 'Клятва без хозяина',
+    hook: 'У старой дороги ночами звенит железо. Путники говорят о рыцаре, что всё ждёт чьего-то приказа.',
+    boss: {
+      name: 'Чёрный рыцарь', emoji: '⚔️', adds: 'Тень стража',
+      motive: 'Рыцарь семь веков ждёт приказа, которого не будет, и бьёт всякого, кто скажет, что клятва исполнена.',
+      omens: {
+        SMASH: 'Рыцарь поднимает меч двумя руками. Зал замирает, как перед приговором, и пол трескается.',
+        BULWARK: 'Рыцарь опускает щит и встаёт стеной. Лобовой удар увязнет: ищите щель у наплечника.',
+        CHANNEL: 'Рыцарь шепчет слова клятвы, ржавчина опадает с доспеха. Пока он клянётся, он открыт!',
+      },
+    },
+    beats: [
+      { artTag: 'armory', enemy: 'DRONE', modifier: 'MOD_OVERCHARGE', title: 'Караулка у дороги',
+        text: 'В караулке стоят скелеты-лучники, словно ждут смены. Они целятся в каждого, кто идёт мимо.',
+        secret: SECRET('Зайти через окно'),
+        win: 'У караула нашли приказ: «Стоять до моего возвращения». Печать королевская.',
+        found: 'Из окна видно журнал караула: последняя запись «король не вернулся», а дальше пустота.',
+        loss: 'Лучники прогнали вас с дороги. Приказ остался у них.' },
+      { artTag: 'library', enemy: 'WISP', modifier: 'MOD_ACID_MIST', title: 'Часовня клятв',
+        text: 'В часовне горят огоньки: каждый хранит чью-то клятву. Они злятся, когда рядом идут молча.',
+        secret: SECRET('Сжечь свиток у алтаря'),
+        win: 'Огоньки угасли, а на алтаре осталась клятва рыцаря и лист для приказа, пустой.',
+        found: 'В тайнике хроника: король погиб в тот же день и не вернётся. Рыцарь об этом не знает.',
+        loss: 'Огоньки прогнали вас из часовни. Клятва осталась лежать, нераспечатанной.' },
+      { artTag: 'gate', enemy: 'GOLEM', modifier: 'MOD_IRON_WALL', title: 'Ворота цитадели',
+        text: 'Каменный привратник не пускает без пароля. За воротами лязгает железо: рыцарь ходит кругами.',
+        secret: SECRET('Пройти ходом для гонцов', -0.15),
+        win: 'Привратник рассыпался. За воротами рыцарь стоит спиной и ждёт, как семь веков назад.',
+        found: 'Гонцовый ход привёл прямо к рыцарю: он стоит у пустого трона и сжимает пустой свиток.',
+        loss: 'Привратник сомкнул створки. Рыцарь за ними пошёл ещё одним кругом.' },
+    ],
+    sortie: [0, 2],
+    ending: {
+      win: 'Рыцарь падает, и железо наконец замолкает. На дороге снова тихо, а в караулке пусто.',
+      winTrue: 'Вы читаете рыцарю хронику: король не вернётся. Он кладёт меч, и клятва наконец исполнена.',
+      loss: 'Рыцарь принимает вас за смену караула. Новые стражи у дороги теперь вы.',
+    },
+  },
+};
+
+const ARC_IDS = Object.keys(ARCS);
+const ARC_LIMITS = { title: 36, text: 140 };
+/** Сколько тайных путей нужно открыть, чтобы увидеть финал «вся правда». */
+const TRUTH_SECRETS = 2;
+
+const beatId = (arcId, i) => `${arcId}.${i + 1}`;
+
+/** Номер дня из строки 'YYYY-MM-DD': арки вылазки дня идут по кругу. */
+function dayNumber(day) {
+  const t = Date.parse(`${day}T00:00:00Z`);
+  return Number.isFinite(t) ? Math.floor(t / 86400e3) : null;
+}
+
+/** Какая арка у рейда: по дню (вылазка дня идёт по кругу, одна на день у всех чатов) или по сиду. */
+function pickArcId({ seed, daily, arc }) {
+  if (arc && ARCS[arc]) return arc;
+  const n = daily ? dayNumber(daily.day) : null;
+  return ARC_IDS[(n ?? Math.abs(Number(seed) || 0)) % ARC_IDS.length];
+}
+
+/** Состояние арки для матча: id и id битов по комнатам. */
+function startArc(opts, rooms) {
+  const id = pickArcId(opts);
+  const arc = ARCS[id];
+  const idx = rooms >= arc.beats.length ? arc.beats.map((_, i) => i) : arc.sortie.slice(0, rooms);
+  return { id, beats: idx.map((i) => beatId(id, i)) };
+}
+
+/** Бит по id вида 'CANDLES.2'. */
+function beatById(id) {
+  const [arcId, n] = String(id).split('.');
+  const arc = ARCS[arcId];
+  const beat = arc?.beats[Number(n) - 1];
+  return beat ? { arcId, arc, beat, index: Number(n) - 1 } : null;
+}
+
+/** Сцена комнаты k из арки матча: тот же формат, что у записи SCENES. */
+function arcScene(arcState, k) {
+  const id = arcState?.beats[k - 1];
+  const b = id && beatById(id);
+  return b ? { id, artTag: b.beat.artTag, enemy: b.beat.enemy, modifier: b.beat.modifier, title: b.beat.title, text: b.beat.text, choices: ['RUSH', 'SAFE'] } : null;
+}
+
+/** Тайный путь сцены: из арки или из общего пула SECRET_PATHS (передаётся снаружи). */
+function arcSecret(sceneId) {
+  return beatById(sceneId)?.beat.secret ?? null;
+}
+
+/** Подача намерения босса в этой арке (или null, тогда берётся общий текст из BOSS_INTENTS). */
+function arcOmen(arcState, intent) {
+  return ARCS[arcState?.id]?.boss.omens[intent] ?? null;
+}
+
+/** Сюжетная строка после раунда комнаты. */
+function beatLine(sceneId, report) {
+  const b = beatById(sceneId);
+  if (!b) return null;
+  if (report.outcome !== 'WIN') return b.beat.loss;
+  return report.secret ? b.beat.found : b.beat.win;
+}
+
+/** Финал матча по арке и истории раундов. */
+function endingFor(arcState, history, outcome) {
+  const arc = ARCS[arcState?.id];
+  if (!arc) return null;
+  if (outcome !== 'VICTORY') return arc.ending.loss;
+  const secrets = history.filter((r) => r.phase === 'ROOM' && r.outcome === 'WIN' && r.secret).length;
+  return secrets >= TRUTH_SECRETS && arc.ending.winTrue ? arc.ending.winTrue : arc.ending.win;
+}
+
+/** Итоговая история для хроники: заголовок, строки по комнатам, мотив, финал. */
+function buildStory(arcState, history, outcome) {
+  const arc = ARCS[arcState?.id];
+  if (!arc) return null;
+  const lines = history.filter((r) => r.phase === 'ROOM').map((r) => beatLine(r.scene_id, r)).filter(Boolean);
+  return { arc_id: arcState.id, title: arc.title, hook: arc.hook, lines, motive: arc.boss.motive, ending: endingFor(arcState, history, outcome) };
+}
+
+/**
+ * Контекст сюжета для AI GM: что за арка, где мы, что уже было. Без ников.
+ * s — состояние матча; next — { phase, step, intent } следующего этапа.
+ */
+function storyContext(s, next) {
+  const arc = ARCS[s.arc?.id];
+  if (!arc) return null;
+  const rooms = s.arc.beats.length;
+  const so_far = s.history.filter((r) => r.phase === 'ROOM').map((r) => beatLine(r.scene_id, r)).filter(Boolean);
+  const ctx = {
+    arc_id: s.arc.id, title: arc.title, hook: arc.hook,
+    boss: { name: arc.boss.name, motive: arc.boss.motive, adds: arc.boss.adds },
+    so_far,
+    secrets_found: s.history.filter((r) => r.phase === 'ROOM' && r.outcome === 'WIN' && r.secret).length,
+  };
+  if (next?.phase === 'ROOM') {
+    const b = beatById(s.arc.beats[next.step - 1])?.beat;
+    if (b) {
+      ctx.stage = next.step === 1 ? 'opening' : next.step >= rooms ? 'approach_boss' : 'rising';
+      ctx.beat = { title: b.title, text: b.text, enemy: b.enemy, modifier: b.modifier };
+    }
+  } else if (next?.phase === 'BOSS') {
+    ctx.stage = 'boss';
+    ctx.beat = { title: arc.boss.name, text: arcOmen(s.arc, next.intent) || '', enemy: null, modifier: 'MOD_NONE' };
+  }
+  return ctx;
+}
+
 // ---- src/combat.js
 // Детерминированная симуляция автобоя. Чистая функция: на входе копии бойцов и ГСЧ,
 // на выходе новые HP, структурированный лог и статистика по каждому герою.
@@ -543,7 +833,7 @@ function shortId(seed) {
  * Новый рейд в лобби.
  * @param {{matchId:string, chatId?:string|number, leaderId:string|number, mode?:'FAST'|'DAILY', seed?:string|number, now:number}} o
  */
-function createMatch({ matchId, chatId = null, leaderId, mode = 'FAST', seed, now, daily = null, hpBonusPct = 0 }) {
+function createMatch({ matchId, chatId = null, leaderId, mode = 'FAST', seed, now, daily = null, hpBonusPct = 0, arc = null }) {
   if (!MODES[mode]) throw new Error(`unknown mode ${mode}`);
   if (typeof now !== 'number') throw new Error('now (ms) is required');
   const seedNum = seedFrom(seed ?? matchId);
@@ -561,6 +851,7 @@ function createMatch({ matchId, chatId = null, leaderId, mode = 'FAST', seed, no
     daily: daily ? { day: String(daily.day), no: Number(daily.no) || 0 } : null,
     seed: seedNum,
     rng: seedNum,
+    arc: startArc({ seed: seedNum, daily, arc }, MODES[mode].rooms ?? LIMITS.rooms),
     version: 0,
     phase: 'LOBBY',
     step: 0,
@@ -775,7 +1066,7 @@ function beginPhase(s, phase, step, now) {
 function openRoom(s, k, now, events) {
   const rng = makeRng(s);
   const pool = SCENES.filter((x) => !s.usedScenes.includes(x.id));
-  const sc = rng.pick(pool.length ? pool : SCENES);
+  const sc = arcScene(s.arc, k) ?? rng.pick(pool.length ? pool : SCENES);
   s.usedScenes.push(sc.id);
   for (const p of s.players) if (p.hp <= 0) p.hp = Math.round(p.maxHp * ROOM_RULES.reviveHpPct);
   s.scene = {
@@ -793,7 +1084,8 @@ function openBoss(s, round, now, events, intent = null) {
   const n = s.players.length;
   if (!s.boss) {
     const maxHp = Math.round(BOSS.hpByParty[Math.min(n, BOSS.hpByParty.length - 1)] * (1 + s.buffs.bossHpPct) * (s.bossHpMult ?? 1));
-    s.boss = { name: BOSS.name, hp: maxHp, maxHp, atk: BOSS.atkBase + BOSS.atkPerPlayer * n, def: BOSS.def, enraged: false, intent: null, adds: 0 };
+    const ab = ARCS[s.arc?.id]?.boss;
+    s.boss = { name: ab?.name ?? BOSS.name, emoji: ab?.emoji ?? BOSS.emoji, addsName: ab?.adds ?? ADDS.name, hp: maxHp, maxHp, atk: BOSS.atkBase + BOSS.atkPerPlayer * n, def: BOSS.def, enraged: false, intent: null, adds: 0 };
   }
   const intents = Object.keys(BOSS_INTENTS).filter((i) => i !== s.boss.intent);
   s.boss.intent = intent && BOSS_INTENTS[intent] ? intent : rng.pick(intents);
@@ -802,7 +1094,7 @@ function openBoss(s, round, now, events, intent = null) {
   const it = BOSS_INTENTS[s.boss.intent];
   s.scene = {
     sceneId: `BOSS_${s.boss.intent}`, source: 'fallback', artTag: 'boss', enemy: null,
-    title: s.boss.name, text: it.omen,
+    title: s.boss.name, text: arcOmen(s.arc, s.boss.intent) ?? it.omen,
     modifier: 'MOD_NONE', roast: s.scene?.roast ?? null, choices: [],
   };
   beginPhase(s, 'BOSS', round, now);
@@ -919,7 +1211,7 @@ function collectRoomEffects(picks, scene) {
     }
   }
   for (const e of ROOM_GLOBAL_EFFECTS) apply(e, 0, null, null, e.label);
-  const sp = SECRET_PATHS[scene.sceneId];
+  const sp = arcSecret(scene.sceneId) ?? SECRET_PATHS[scene.sceneId];
   if (sp && holds(sp.when)) {
     let any = false;
     for (const e of sp.effects) any = apply(e, 0, null, null, sp.label) || any;
@@ -996,7 +1288,7 @@ function resolveBoss(s, now, events, byDeadline) {
     heroes: heroesFromPlayers(s),
     enemies: [
       { key: 'BOSS', name: b.name, hp: b.hp, maxHp: b.maxHp, atk: b.atk, def: b.def, isBoss: true, enraged: b.enraged },
-      ...Array.from({ length: b.adds || 0 }, (_, i) => ({ key: `ADD${i + 1}`, name: ADDS.name, hp: ADDS.hp, maxHp: ADDS.hp, atk: ADDS.atk, def: ADDS.def, isAdd: true })),
+      ...Array.from({ length: b.adds || 0 }, (_, i) => ({ key: `ADD${i + 1}`, name: b.addsName ?? ADDS.name, hp: ADDS.hp, maxHp: ADDS.hp, atk: ADDS.atk, def: ADDS.def, isAdd: true })),
     ],
     effects: [MODIFIERS[s.scene.modifier].effects, { dmg_mult: { ALL: 1 + s.buffs.bossDmg } }],
     rng, ticks: LIMITS.ticksPerFight, intent, partySize: s.players.length,
@@ -1043,6 +1335,7 @@ function finish(s, outcome, now, events) {
     rooms_won: s.history.filter((r) => r.phase === 'ROOM' && r.outcome === 'WIN').length,
     boss_rounds: s.history.filter((r) => r.phase === 'BOSS').length,
     mvp: table[0]?.user_id ?? null, table,
+    story: buildStory(s.arc, s.history, outcome),
   };
   events.push({ type: 'MATCH_ENDED', outcome, summary: s.summary });
 }
@@ -1153,6 +1446,11 @@ function lastResultView(s) {
     for (const g of r.global_effects ?? []) if (g.label && g.op !== 'reward_add') lines.push(`⚠️ ${g.label}`);
     if (r.outcome === 'WIN') lines.push(r.reward_boss_dmg > 0 ? `Комната зачищена. Трофей: +${Math.round(r.reward_boss_dmg * 100)}% урона по боссу` : 'Комната зачищена');
     else lines.push('Отряд отступил. Босс стал крепче: +10% HP');
+    // сюжетный бит: что случилось в комнате и, перед боссом, чего он хочет
+    const beat = beatLine(r.scene_id, r);
+    if (beat) lines.push(`📖 ${beat}`);
+    const arc = ARCS[s.arc?.id];
+    if (arc && r.step >= (s.rooms ?? LIMITS.rooms)) lines.push(`${arc.boss.emoji} ${arc.boss.name}: ${arc.boss.motive}`);
   } else {
     lines.push(`Босс: ${r.boss.hp_before} → ${r.boss.hp_after} HP${r.boss.enraged ? ' · в ярости' : ''}`);
     if (r.boss.adds) {
@@ -1173,6 +1471,7 @@ function lastResultView(s) {
     if (f.downed) bits.push('без сил');
     lines.push(`${ARCHETYPES[f.archetype].emoji} ${name(f.user_id)}: ${bits.join(', ')}`);
   }
+  if (r.phase === 'BOSS' && s.phase === 'SUMMARY' && s.summary?.story?.ending) lines.push(`📖 ${s.summary.story.ending}`);
   const title = r.phase === 'ROOM'
     ? `Итог комнаты ${r.step}: ${r.outcome === 'WIN' ? 'победа' : 'провал'}`
     : `Итог раунда ${r.step}: ${r.outcome === 'WIN' ? 'босс повержен' : 'босс держится'}`;
@@ -1207,15 +1506,16 @@ function buildBoardViewModel(s) {
       ? (() => {
         const it = s.boss.intent ? BOSS_INTENTS[s.boss.intent] : null;
         return {
-          name: s.boss.name, emoji: '💀', hp: s.boss.hp, maxHp: s.boss.maxHp, pct: pct(s.boss.hp, s.boss.maxHp), enraged: s.boss.enraged,
-          intent: it && s.phase === 'BOSS' ? { id: s.boss.intent, label: it.label, omen: it.omen } : null,
-          adds: s.phase === 'BOSS' && s.boss.adds ? { count: s.boss.adds, name: ADDS.name, hp: ADDS.hp, maxHp: ADDS.hp, shield: '−15%' } : null,
+          name: s.boss.name, emoji: s.boss.emoji ?? '💀', hp: s.boss.hp, maxHp: s.boss.maxHp, pct: pct(s.boss.hp, s.boss.maxHp), enraged: s.boss.enraged,
+          intent: it && s.phase === 'BOSS' ? { id: s.boss.intent, label: it.label, omen: arcOmen(s.arc, s.boss.intent) ?? it.omen } : null,
+          adds: s.phase === 'BOSS' && s.boss.adds ? { count: s.boss.adds, name: s.boss.addsName ?? ADDS.name, hp: ADDS.hp, maxHp: ADDS.hp, shield: '−15%' } : null,
         };
       })()
       : null,
     party: s.players.map((p) => partyRow(s, p)),
-    vote: s.phase === 'ROOM' ? { options: roomOptions(), secret: !!SECRET_PATHS[sc.sceneId] } : null,
+    vote: s.phase === 'ROOM' ? { options: roomOptions(), secret: !!(arcSecret(sc.sceneId) ?? SECRET_PATHS[sc.sceneId]) } : null,
     buffs: { bossDmgPct: Math.round(s.buffs.bossDmg * 100), bossHpPct: Math.round(s.buffs.bossHpPct * 100) },
+    story: ARCS[s.arc?.id] ? { title: ARCS[s.arc.id].title, hook: ARCS[s.arc.id].hook } : null,
     last: lastResultView(s),
     roast: s.phase === 'INTERMISSION' ? (s.lastResult?.roast ?? null) : (sc?.roast ?? s.lastResult?.roast ?? null),
     voice: s.phase === 'INTERMISSION' ? (s.lastResult?.voice ?? null) : (sc?.voice ?? null),
@@ -1298,7 +1598,7 @@ function buildPersonalViewModel(s, userId) {
     lines.push('После приёма он отдыхает раунд: решай, тратить сейчас или поберечь.');
     lines.push('', `Цель: ${TARGETS[me.target].emoji} ${TARGETS[me.target].label}`);
     for (const t of Object.values(TARGETS)) lines.push(`${t.emoji} ${t.label}: ${t.desc}`);
-    if (s.boss?.adds) lines.push(`Сейчас рядом с боссом: ${s.boss.adds} × ${ADDS.name}.`);
+    if (s.boss?.adds) lines.push(`Сейчас рядом с боссом: ${s.boss.adds} × ${s.boss.addsName ?? ADDS.name}.`);
   }
   const buttons = [];
   if (s.phase !== 'SUMMARY') {
@@ -1391,6 +1691,7 @@ function renderBoardHtml(vm, opts = {}) {
     L.push(`<blockquote expandable><b>📜 ${esc(vm.last.title)}</b>\n${vm.last.lines.map(esc).join('\n')}${roast}</blockquote>`);
   }
   L.push(`<b>${esc(vm.header.title)}</b>`);
+  if (vm.story && (vm.phase === 'LOBBY' || (vm.phase === 'ROOM' && vm.step === 1 && !vm.last))) L.push(`📖 <b>${esc(vm.story.title)}</b>: ${esc(vm.story.hook)}`);
   if (vm.scene && vm.phase !== 'SUMMARY') {
     L.push(`${vm.scene.voice === 'llm' ? '🎙 <b>Мастер:</b> ' : ''}<i>${esc(vm.scene.text)}</i>`);
     if (vm.scene.modifier.id !== 'MOD_NONE') L.push(`${vm.scene.modifier.icon ?? '🌀'} <b>${esc(vm.scene.modifier.label)}</b>: ${esc(vm.scene.modifier.desc)}`);
@@ -1457,5 +1758,5 @@ function renderPersonalHtml(pvm) {
 }
 
 const content = Object.freeze({ ENGINE_VERSION, SCHEMA_VERSION, MODES, LIMITS, ARCHETYPES, PRESETS, DEFAULT_PRESET, MODIFIERS, CHOICES, ENEMIES, ROOM_SCALE, ROOM_RULES, SCENES, BOSS_INTENTS, COUNTER_BONUS, SKILL_COOLDOWN_ROUNDS, SKILLS, SKILL_NONE, TARGETS, ADDS, BOSS, ROASTS, ROOM_OPS, ROOM_ACTIONS, ROOM_GLOBAL_EFFECTS, DEFAULT_ROOM_ACTION, ROOM_REWARD, SECRET_PATHS });
-g.ThreadRaid = Object.freeze({ createMatch, reduce, checkDeadlines, nextDeadline, validateGmScene, ERRORS, PHASES, OUTCOMES, buildBoardViewModel, buildPersonalViewModel, toWidgetData, WIDGET_ENUMS, encodeButton, decodeButton, buttonToAction, utf8Bytes, MAX_BYTES, renderBoardHtml, renderPersonalHtml, renderWidgetCaption, bar, formatDeadline, simulateFight, combineEffects, content });
+g.ThreadRaid = Object.freeze({ createMatch, reduce, checkDeadlines, nextDeadline, validateGmScene, ERRORS, PHASES, OUTCOMES, buildBoardViewModel, buildPersonalViewModel, toWidgetData, WIDGET_ENUMS, encodeButton, decodeButton, buttonToAction, utf8Bytes, MAX_BYTES, renderBoardHtml, renderPersonalHtml, renderWidgetCaption, bar, formatDeadline, simulateFight, combineEffects, ARCS, ARC_IDS, storyContext, buildStory, beatLine, pickArcId, content });
 })(typeof globalThis !== 'undefined' ? globalThis : this);

@@ -4,6 +4,7 @@
 //   checkDeadlines(state, now)        -> { state, events, changed }
 // Время `now` всегда передаёт вызывающий (мс), движок не читает часы сам.
 import { makeRng, seedFrom } from './rng.js';
+import { ARCS, startArc, arcScene, arcSecret, arcOmen, buildStory } from './arcs.js';
 import { simulateFight } from './combat.js';
 import {
   SCHEMA_VERSION, ENGINE_VERSION, MODES, LIMITS, ARCHETYPES, PRESETS, DEFAULT_PRESET,
@@ -49,7 +50,7 @@ function shortId(seed) {
  * Новый рейд в лобби.
  * @param {{matchId:string, chatId?:string|number, leaderId:string|number, mode?:'FAST'|'DAILY', seed?:string|number, now:number}} o
  */
-export function createMatch({ matchId, chatId = null, leaderId, mode = 'FAST', seed, now, daily = null, hpBonusPct = 0 }) {
+export function createMatch({ matchId, chatId = null, leaderId, mode = 'FAST', seed, now, daily = null, hpBonusPct = 0, arc = null }) {
   if (!MODES[mode]) throw new Error(`unknown mode ${mode}`);
   if (typeof now !== 'number') throw new Error('now (ms) is required');
   const seedNum = seedFrom(seed ?? matchId);
@@ -67,6 +68,7 @@ export function createMatch({ matchId, chatId = null, leaderId, mode = 'FAST', s
     daily: daily ? { day: String(daily.day), no: Number(daily.no) || 0 } : null,
     seed: seedNum,
     rng: seedNum,
+    arc: startArc({ seed: seedNum, daily, arc }, MODES[mode].rooms ?? LIMITS.rooms),
     version: 0,
     phase: 'LOBBY',
     step: 0,
@@ -281,7 +283,7 @@ function beginPhase(s, phase, step, now) {
 function openRoom(s, k, now, events) {
   const rng = makeRng(s);
   const pool = SCENES.filter((x) => !s.usedScenes.includes(x.id));
-  const sc = rng.pick(pool.length ? pool : SCENES);
+  const sc = arcScene(s.arc, k) ?? rng.pick(pool.length ? pool : SCENES);
   s.usedScenes.push(sc.id);
   for (const p of s.players) if (p.hp <= 0) p.hp = Math.round(p.maxHp * ROOM_RULES.reviveHpPct);
   s.scene = {
@@ -299,7 +301,8 @@ function openBoss(s, round, now, events, intent = null) {
   const n = s.players.length;
   if (!s.boss) {
     const maxHp = Math.round(BOSS.hpByParty[Math.min(n, BOSS.hpByParty.length - 1)] * (1 + s.buffs.bossHpPct) * (s.bossHpMult ?? 1));
-    s.boss = { name: BOSS.name, hp: maxHp, maxHp, atk: BOSS.atkBase + BOSS.atkPerPlayer * n, def: BOSS.def, enraged: false, intent: null, adds: 0 };
+    const ab = ARCS[s.arc?.id]?.boss;
+    s.boss = { name: ab?.name ?? BOSS.name, emoji: ab?.emoji ?? BOSS.emoji, addsName: ab?.adds ?? ADDS.name, hp: maxHp, maxHp, atk: BOSS.atkBase + BOSS.atkPerPlayer * n, def: BOSS.def, enraged: false, intent: null, adds: 0 };
   }
   const intents = Object.keys(BOSS_INTENTS).filter((i) => i !== s.boss.intent);
   s.boss.intent = intent && BOSS_INTENTS[intent] ? intent : rng.pick(intents);
@@ -308,7 +311,7 @@ function openBoss(s, round, now, events, intent = null) {
   const it = BOSS_INTENTS[s.boss.intent];
   s.scene = {
     sceneId: `BOSS_${s.boss.intent}`, source: 'fallback', artTag: 'boss', enemy: null,
-    title: s.boss.name, text: it.omen,
+    title: s.boss.name, text: arcOmen(s.arc, s.boss.intent) ?? it.omen,
     modifier: 'MOD_NONE', roast: s.scene?.roast ?? null, choices: [],
   };
   beginPhase(s, 'BOSS', round, now);
@@ -425,7 +428,7 @@ export function collectRoomEffects(picks, scene) {
     }
   }
   for (const e of ROOM_GLOBAL_EFFECTS) apply(e, 0, null, null, e.label);
-  const sp = SECRET_PATHS[scene.sceneId];
+  const sp = arcSecret(scene.sceneId) ?? SECRET_PATHS[scene.sceneId];
   if (sp && holds(sp.when)) {
     let any = false;
     for (const e of sp.effects) any = apply(e, 0, null, null, sp.label) || any;
@@ -502,7 +505,7 @@ function resolveBoss(s, now, events, byDeadline) {
     heroes: heroesFromPlayers(s),
     enemies: [
       { key: 'BOSS', name: b.name, hp: b.hp, maxHp: b.maxHp, atk: b.atk, def: b.def, isBoss: true, enraged: b.enraged },
-      ...Array.from({ length: b.adds || 0 }, (_, i) => ({ key: `ADD${i + 1}`, name: ADDS.name, hp: ADDS.hp, maxHp: ADDS.hp, atk: ADDS.atk, def: ADDS.def, isAdd: true })),
+      ...Array.from({ length: b.adds || 0 }, (_, i) => ({ key: `ADD${i + 1}`, name: b.addsName ?? ADDS.name, hp: ADDS.hp, maxHp: ADDS.hp, atk: ADDS.atk, def: ADDS.def, isAdd: true })),
     ],
     effects: [MODIFIERS[s.scene.modifier].effects, { dmg_mult: { ALL: 1 + s.buffs.bossDmg } }],
     rng, ticks: LIMITS.ticksPerFight, intent, partySize: s.players.length,
@@ -549,6 +552,7 @@ function finish(s, outcome, now, events) {
     rooms_won: s.history.filter((r) => r.phase === 'ROOM' && r.outcome === 'WIN').length,
     boss_rounds: s.history.filter((r) => r.phase === 'BOSS').length,
     mvp: table[0]?.user_id ?? null, table,
+    story: buildStory(s.arc, s.history, outcome),
   };
   events.push({ type: 'MATCH_ENDED', outcome, summary: s.summary });
 }
