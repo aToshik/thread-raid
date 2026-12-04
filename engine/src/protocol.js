@@ -23,6 +23,7 @@ const COMMANDS = {
   K: { action: 'SKILL', arg: (c) => ({ slot: c === '0' || c === '1' || c === '2' ? c : undefined }) },
   G: { action: 'TARGET', arg: (c) => ({ target: TARGET_BY_CODE[c] }) },
   M: { ui: 'MENU' }, // открыть личное эфемерное меню (класс, пресет)
+  I: { ui: 'LAST' }, // всплывашка с итогом последней фазы
   T: { ui: 'TOP' }, // эфемерно «Отряд и топ»
   C: { ui: 'CLOSE' }, // закрыть личное эфемерное меню
 };

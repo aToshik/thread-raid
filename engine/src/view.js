@@ -125,11 +125,12 @@ function boardButtons(s) {
       return rows;
     }
     case 'ROOM':
-      return [[b('⚙️ Мой ход', 'M'), b('👥 Отряд', 'T')]];
+      return [[b('⚙️ Мой ход', 'M'), b('👥 Отряд', 'T')], ...(s.lastResult ? [[b('📜 Итог', 'I')]] : [])];
     case 'BOSS':
       return [
         [b('⚙️ Мой ход', 'M')],
         [b('✅ Готов', 'R'), b('👥 Отряд', 'T')],
+        ...(s.lastResult ? [[b('📜 Итог', 'I')]] : []),
       ];
     default:
       return [];

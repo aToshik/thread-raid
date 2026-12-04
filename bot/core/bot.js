@@ -33,6 +33,8 @@ export const DEFAULT_CONFIG = Object.freeze({
   tzOffsetMin: 180,
   sweepLimit: 20,
   /** Баннер смены фазы: сколько висит, и сколько доска ждёт после него (только где есть интервал, deferBoard). */
+  /** Карточка итога раунда висит дольше короткого баннера старта: её читают. */
+  resultTtlMs: 30e3,
   bannerTtlMs: 5500,
   bannerHoldMs: 2500,
   /** Личное меню игрока удаляется само через это время или при смене фазы. */
@@ -41,19 +43,31 @@ export const DEFAULT_CONFIG = Object.freeze({
 
 const escHtml = (x) => String(x).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
-/** Текст баннера смены фазы: итог прошлого этапа и куда отряд идёт дальше. null — баннер не нужен. */
+/**
+ * Карточка смены фазы. После комнаты или раунда босса это «Итог раунда»: результат, вклад каждого,
+ * слуги босса, подкол GM и куда отряд идёт дальше. Для старта рейда короткий баннер. null — не нужна.
+ */
 export function phaseBanner(s) {
   if (s.phase !== 'ROOM' && s.phase !== 'BOSS') return null;
-  const lr = s.lastResult?.report;
-  let prev = '⚔️ Рейд начался!';
-  if (lr?.phase === 'ROOM') prev = lr.outcome === 'WIN' ? `✅ Комната ${lr.step} пройдена` : `❌ Комната ${lr.step} провалена, босс окреп`;
-  else if (lr?.phase === 'BOSS') prev = `💥 Раунд ${lr.step}: босс ${lr.boss.hp_before} → ${lr.boss.hp_after} HP`;
-  else if (s.phase === 'BOSS') prev = '✅ Комнаты позади';
   const next = s.phase === 'ROOM'
     ? `🚪 Комната ${s.step} из ${s.rooms ?? content.LIMITS.rooms}`
     : `💀 Босс · раунд ${s.step} из ${s.bossRounds ?? content.LIMITS.bossRounds}`;
   const title = s.scene?.title ? `\n«${escHtml(s.scene.title)}»` : '';
-  return `${prev}\n\n<b>${next}</b>${title}\n👇 Новая карточка закреплена выше`;
+  const lr = s.lastResult?.report;
+  if (!lr) return { text: `⚔️ Рейд начался!\n\n<b>${next}</b>${title}`, ttl: 'short' };
+  const vm = buildBoardViewModel(s);
+  const roast = vm.roast ? `\n🎙 <i>${escHtml(vm.roast)}</i>` : '';
+  const card = `📜 <b>${escHtml(vm.last.title)}</b>\n${vm.last.lines.map(escHtml).join('\n')}${roast}`;
+  return { text: `${card}\n\n<b>${next}</b>${title}`, ttl: 'result' };
+}
+
+/** Текст всплывашки «📜 Итог»: помещается в 200 символов. */
+export function lastResultAlert(s) {
+  const vm = buildBoardViewModel(s);
+  if (!vm.last) return 'Итогов ещё нет';
+  const out = [vm.last.title];
+  for (const l of vm.last.lines) { if (out.join('\n').length + l.length + 1 > 195) break; out.push(l); }
+  return out.join('\n').slice(0, 200);
 }
 
 /** Короткий хэш строки, чтобы не слать правку с тем же содержимым. */
@@ -309,6 +323,7 @@ export function createBot(deps) {
     if (parsed.ui === 'MENU') return { ui: 'MENU', row };
     if (parsed.ui === 'CLOSE') return { ui: 'CLOSE', row };
     if (parsed.ui === 'TOP') return reply(squadText(row.state), { alert: true });
+    if (parsed.ui === 'LAST') return reply(lastResultAlert(row.state), { alert: true });
 
     const res = reduce(row.state, parsed.action, now());
     if (res.error) {
@@ -425,11 +440,14 @@ export function createBot(deps) {
       if (e.seq === row.state.phaseSeq && t - e.at < cfg.ephTtlMs && row.state.phase !== 'SUMMARY') continue;
       if (await dropEphemeral(row, uid, e.id)) delete eph[uid]; else break;
     }
-    const bm = row.meta.bannerMsg;
-    if (bm && t >= bm.deleteAt) {
+    const list = row.meta.bannerMsgs ?? (row.meta.bannerMsg ? [row.meta.bannerMsg] : []);
+    row.meta.bannerMsg = null;
+    for (const bm of list.filter((x) => t >= x.deleteAt)) {
       const r = await chatApi(row, 'deleteMessage', { chat_id: row.chatId, message_id: bm.id });
-      if (r.ok || r.error_code !== 429) row.meta.bannerMsg = null;
+      if (!r.ok && r.error_code === 429) break;
+      list.splice(list.indexOf(bm), 1);
     }
+    row.meta.bannerMsgs = list;
   }
 
   /** Служебное «бот закрепил сообщение» убираем, если хватает прав. */
@@ -462,8 +480,8 @@ export function createBot(deps) {
     row.board.dirty = true;
     if (row.state.phaseSeq !== old.phaseSeq) {
       row.board.force = true; // смена фазы: без паузы editGapMs
-      const text = phaseBanner(row.state);
-      if (text) row.meta.banner = { text, at: now(), seq: row.state.phaseSeq };
+      const bn = phaseBanner(row.state);
+      if (bn) row.meta.banner = { ...bn, at: now(), seq: row.state.phaseSeq };
       log({ event: 'phase', chatId: row.chatId, phase: row.state.phase, step: row.state.step, by: events.some((e) => e.type === 'DEADLINE') ? 'deadline' : 'players' });
     }
     if (events.some((e) => e.type === 'MATCH_ENDED')) {
@@ -670,7 +688,8 @@ export function createBot(deps) {
     const r = await chatApi(row, 'sendMessage', { chat_id: row.chatId, text: bn.text, parse_mode: 'HTML' });
     if (r.ok) {
       row.meta.banner = null;
-      row.meta.bannerMsg = { id: r.result.message_id, deleteAt: now() + cfg.bannerTtlMs };
+      // карточки итогов могут накладываться, если фазы идут быстро: у каждой своё время удаления
+      row.meta.bannerMsgs = [...(row.meta.bannerMsgs ?? []), { id: r.result.message_id, deleteAt: now() + (bn.ttl === 'result' ? cfg.resultTtlMs : cfg.bannerTtlMs) }];
       if (cfg.deferBoard) row.board.holdUntil = now() + cfg.bannerHoldMs;
     } else if (r.error_code !== 429) {
       log({ event: 'banner_failed', chatId: row.chatId, code: r.error_code, description: r.description });
@@ -736,7 +755,7 @@ export function createBot(deps) {
       ts.push(shouldStart(row, now()) ? now() : nextMidnight(now(), row.daily.tz));
     }
     if (row.meta.banner || (b.msgId && b.pin === 'pending')) ts.push(Math.max(b.retryAt || 0, 0));
-    if (row.meta.bannerMsg) ts.push(row.meta.bannerMsg.deleteAt);
+    for (const bm of row.meta.bannerMsgs ?? (row.meta.bannerMsg ? [row.meta.bannerMsg] : [])) ts.push(bm.deleteAt);
     for (const e of Object.values(row.meta.eph || {})) {
       ts.push(Math.max(b.retryAt || 0, e.seq !== row.state.phaseSeq || row.state.phase === 'SUMMARY' ? 0 : e.at + cfg.ephTtlMs));
     }

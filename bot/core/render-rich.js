@@ -51,7 +51,8 @@ export function renderBoardRich(vm, opts = {}) {
   const out = [];
 
   // 1. Что было
-  if (vm.last && vm.phase !== 'LOBBY') {
+  // итог раунда уходит отдельной карточкой (см. phaseBanner в bot.js); на доске остаётся кнопка «📜 Итог»
+  if (vm.last && vm.phase === 'SUMMARY') {
     const roast = vm.roast ? `<br/>🎙 <i>${esc(vm.roast)}</i>` : '';
     out.push(`<blockquote expandable><b>📜 ${esc(vm.last.title)}</b><br/>${vm.last.lines.map(esc).join('<br/>')}${roast}</blockquote>`);
     out.push('<hr/>');

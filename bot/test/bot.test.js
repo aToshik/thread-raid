@@ -186,8 +186,10 @@ test('rich-доска: итог прошлой фазы сверху, систе
   s = reduce(s, { type: 'START', userId: '1' }, 2).state;
   s = reduce(s, { type: 'VOTE', userId: '1', choice: 'A' }, 3).state; // комната 1 закрыта, открыта комната 2
   const html = renderBoardRich(buildBoardViewModel(s));
-  const iLast = html.indexOf('📜'); const iScene = html.indexOf('<h3>'); const iFoot = html.indexOf('<footer>'); const iBtn = html.indexOf('<tg-button');
-  assert.ok(iLast >= 0 && iLast < iScene && iScene < iFoot && iFoot < iBtn, 'порядок: итог → сцена → системная строка → кнопки');
+  const iScene = html.indexOf('<h3>'); const iFoot = html.indexOf('<footer>'); const iBtn = html.indexOf('<tg-button');
+  assert.ok(iScene >= 0 && iScene < iFoot && iFoot < iBtn, 'порядок: сцена → системная строка → кнопки');
+  assert.ok(!html.slice(0, iBtn).includes('📜'), 'итог раунда не живёт на доске, он уходит отдельной карточкой');
+  assert.match(html.slice(iBtn), /📜 Итог/, 'на доске есть кнопка «📜 Итог»');
   assert.match(html.slice(iFoot), /Комната 2 из 3 · ⏳/);
   assert.ok(!html.slice(0, iFoot).includes('⏳'), 'дедлайн только в системной строке');
 });
@@ -270,10 +272,10 @@ test('смена фазы: баннер отдельным сообщением,
   await h.click(users[0], /Старт/);
   const banner = h.calls.find((c) => c.method === 'sendMessage' && /Комната 1 из 3/.test(c.params.text || ''));
   assert.ok(banner, 'баннер комнаты 1');
-  assert.equal((await h.row()).meta.bannerMsg.id > 0, true);
-  h.advance(13000); await h.bot.sweep();
-  assert.ok(h.calls.some((c) => c.method === 'deleteMessage'), 'баннер удалён');
-  assert.equal((await h.row()).meta.bannerMsg, null);
+  assert.equal((await h.row()).meta.bannerMsgs[0].id > 0, true);
+  h.advance(6000); await h.bot.sweep();
+  assert.ok(h.calls.some((c) => c.method === 'deleteMessage'), 'баннер старта удалён за ~5,5 с');
+  assert.equal((await h.row()).meta.bannerMsgs.length, 0);
 });
 
 test('«Мой герой»: кнопка Закрыть удаляет меню, повторное открытие заменяет, фаза чистит старое', async () => {
@@ -302,4 +304,33 @@ test('«Мой герой»: кнопка Закрыть удаляет меню
   await h.click(users[0], /Старт/);
   await h.bot.sweep();
   assert.ok(h.calls.some((c) => c.method === 'deleteEphemeralMessage' && c.params.ephemeral_message_id === id3), 'меню убрано при смене фазы');
+});
+
+test('итог раунда: отдельная карточка с вкладом игроков, живёт дольше баннера, кнопка «📜 Итог» даёт всплывашку ≤200 символов', async () => {
+  const h = harness({ fail: { sendWidget: 400 } });
+  await h.msg(users[0], '/raid');
+  await h.click(users[0], /Разбойник/);
+  await h.click(users[1], /Воин/);
+  await h.click(users[0], /Старт/);
+  await h.act(users[0], 'STRIKE');
+  await h.act(users[1], 'COVER');
+  const card = h.calls.find((c) => c.method === 'sendMessage' && /Итог комнаты 1/.test(c.params.text || ''));
+  assert.ok(card, 'карточка итога комнаты 1 отправлена');
+  assert.match(card.params.text, /Атаковать|Прикрыть/, 'в карточке вклад каждого игрока');
+  assert.match(card.params.text, /Комната 2 из 3/, 'и куда идём дальше');
+  assert.equal(card.params.parse_mode, 'HTML');
+  const msg = (await h.row()).meta.bannerMsgs.at(-1);
+  h.advance(10000); await h.bot.sweep();
+  assert.ok((await h.row()).meta.bannerMsgs.some((x) => x.id === msg.id), 'карточка итога ещё висит через 10 с');
+  h.advance(25000); await h.bot.sweep();
+  assert.ok(!(await h.row()).meta.bannerMsgs.some((x) => x.id === msg.id), 'и удаляется через 30 с');
+  // на доске итога нет, кнопка есть
+  const html = h.calls.filter((c) => c.method === 'sendRichMessage' || c.method === 'editMessageText').at(-1).params.rich_message.html;
+  assert.ok(!html.includes('Итог комнаты'), 'итога на доске нет');
+  const b = [...html.matchAll(/data="([^"]+)">([^<]+)</g)].find((m) => /Итог/.test(m[2]));
+  assert.ok(b, 'кнопка «📜 Итог» на доске');
+  await h.bot.handleUpdate({ update_id: 9001, callback_query: { id: 'alert1', from: users[1], data: b[1].replace(/&amp;/g, '&'), message: { message_id: 1, chat: { id: CHAT } } } });
+  const ans = h.calls.filter((c) => c.method === 'answerCallbackQuery' && c.params.callback_query_id === 'alert1').pop();
+  assert.equal(ans.params.show_alert, true);
+  assert.ok(ans.params.text.length <= 200 && /Итог комнаты 1/.test(ans.params.text));
 });

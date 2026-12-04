@@ -437,6 +437,7 @@ const COMMANDS = {
   K: { action: 'SKILL', arg: (c) => ({ slot: c === '0' || c === '1' || c === '2' ? c : undefined }) },
   G: { action: 'TARGET', arg: (c) => ({ target: TARGET_BY_CODE[c] }) },
   M: { ui: 'MENU' }, // открыть личное эфемерное меню (класс, пресет)
+  I: { ui: 'LAST' }, // всплывашка с итогом последней фазы
   T: { ui: 'TOP' }, // эфемерно «Отряд и топ»
   C: { ui: 'CLOSE' }, // закрыть личное эфемерное меню
 };
@@ -1182,11 +1183,12 @@ function boardButtons(s) {
       return rows;
     }
     case 'ROOM':
-      return [[b('⚙️ Мой ход', 'M'), b('👥 Отряд', 'T')]];
+      return [[b('⚙️ Мой ход', 'M'), b('👥 Отряд', 'T')], ...(s.lastResult ? [[b('📜 Итог', 'I')]] : [])];
     case 'BOSS':
       return [
         [b('⚙️ Мой ход', 'M')],
         [b('✅ Готов', 'R'), b('👥 Отряд', 'T')],
+        ...(s.lastResult ? [[b('📜 Итог', 'I')]] : []),
       ];
     default:
       return [];
@@ -1319,7 +1321,8 @@ function formatDeadline(at, tzOffsetMin = 180) {
 function renderBoardHtml(vm, opts = {}) {
   const L = [];
   // Сначала итог прошлой фазы, потом сцена (атмосфера курсивом), системная строка в самом низу
-  if (vm.last && vm.phase !== 'LOBBY') {
+  // итог раунда уходит отдельной карточкой (см. phaseBanner в bot.js); на доске остаётся кнопка «📜 Итог»
+  if (vm.last && vm.phase === 'SUMMARY') {
     const roast = vm.roast ? `\n🎙 <i>${esc(vm.roast)}</i>` : '';
     L.push(`<blockquote expandable><b>📜 ${esc(vm.last.title)}</b>\n${vm.last.lines.map(esc).join('\n')}${roast}</blockquote>`);
   }

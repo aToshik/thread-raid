@@ -26,7 +26,8 @@ export function formatDeadline(at, tzOffsetMin = 180) {
 export function renderBoardHtml(vm, opts = {}) {
   const L = [];
   // Сначала итог прошлой фазы, потом сцена (атмосфера курсивом), системная строка в самом низу
-  if (vm.last && vm.phase !== 'LOBBY') {
+  // итог раунда уходит отдельной карточкой (см. phaseBanner в bot.js); на доске остаётся кнопка «📜 Итог»
+  if (vm.last && vm.phase === 'SUMMARY') {
     const roast = vm.roast ? `\n🎙 <i>${esc(vm.roast)}</i>` : '';
     L.push(`<blockquote expandable><b>📜 ${esc(vm.last.title)}</b>\n${vm.last.lines.map(esc).join('\n')}${roast}</blockquote>`);
   }
