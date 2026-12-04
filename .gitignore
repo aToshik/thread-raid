@@ -2,3 +2,5 @@
 *.env
 spikes/stage0/results.jsonl
 node_modules/
+bot/data/
+.DS_Store
