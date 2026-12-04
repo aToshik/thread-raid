@@ -77,7 +77,10 @@ export function buildGMInput(report, ctx = {}) {
     const f = lastFighter(m.user_id);
     const hp = m.hp ?? (f && f.hp_after) ?? m.max_hp;
     const max = m.max_hp ?? (f && f.max_hp) ?? 100;
-    return { p: byUser[m.user_id], class: m.archetype, preset: m.preset, hp: pct(hp, max) + '%', down: hp <= 0 };
+    const row = { p: byUser[m.user_id], class: m.archetype, preset: m.preset, hp: pct(hp, max) + '%', down: hp <= 0 };
+    if (m.afk) row.afk = true; // пропустил прошлую фазу
+    if (hp > 0 && hp / max <= 0.3) row.low_hp = true;
+    return row;
   });
 
   const recentMods = ctx.recent_modifiers || [];

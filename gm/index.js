@@ -9,3 +9,4 @@ export {
   chronicleStats, renderChronicle, normalizeOutcome, getEpilogue, buildCallbackData, modifierLine, choiceButtonText,
 } from './gm.js';
 export { GM_DEFAULTS, PROVIDERS, resolveLLMConfig, callLLM, callClaude, parseJsonLoose, estimateCost } from './llm.js';
+export { getBait, BAIT_SYSTEM_PROMPT, BAIT_SCHEMA } from './bait.js';
