@@ -132,11 +132,41 @@ const SCENES = [
 
 /** Намерения босса: телеграфируются заранее, правильный пресет — контр (+20% урона, −20% входящего). */
 const BOSS_INTENTS = {
-  SMASH: { label: 'Могильный удар', hint: 'бьёт на 40% сильнее', counter: 'DEFEND', text: 'Король-лич заносит посох, и земля под отрядом трескается.' },
-  BULWARK: { label: 'Костяной щит', hint: 'защита +8', counter: 'FOCUS', text: 'Вокруг лича смыкаются кости. Ищите брешь в броне.' },
-  CHANNEL: { label: 'Тёмный ритуал', hint: 'лечится на 8%, если не снести 15% HP', counter: 'AGGRO', text: 'Лич шепчет заклинание, и его раны затягиваются. Прервите ритуал!' },
+  SMASH: { label: 'Могильный удар', hint: 'бьёт на 40% сильнее', counter: 'DEFEND', text: 'Король-лич заносит посох, и земля под отрядом трескается.', omen: 'Воздух гудит, плиты под ногами дрожат. Что-то тяжёлое вот-вот упадёт.' },
+  BULWARK: { label: 'Костяной щит', hint: 'защита +8', counter: 'FOCUS', text: 'Вокруг лича смыкаются кости. Ищите брешь в броне.', omen: 'Кости срастаются в панцирь, но между рёбер что-то блестит. Лобовая атака увязнет.' },
+  CHANNEL: { label: 'Тёмный ритуал', hint: 'лечится на 8%, если не снести 15% HP', counter: 'AGGRO', text: 'Лич шепчет заклинание, и его раны затягиваются. Прервите ритуал!', omen: 'Лич шепчет, зелёное пламя в глазницах разгорается. Время работает на него.' },
 };
 const COUNTER_BONUS = { out: 1.2, in: 0.8 };
+
+/**
+ * Приёмы классов в бою с боссом (второй выбор рядом со стойкой). Два на класс, слот '1' и '2'.
+ * После использования приём перезаряжается один раунд (SKILL_COOLDOWN_ROUNDS), числа крутятся тут.
+ * Эффекты считает combat.js по полю fx.
+ */
+const SKILL_COOLDOWN_ROUNDS = 1;
+const SKILLS = {
+  GUARD: [
+    { id: 'TAUNT', slot: '1', emoji: '🛡', label: 'Заслон', fx: 'taunt', desc: 'все удары врагов идут в тебя, но урон по тебе −40%' },
+    { id: 'RALLY', slot: '2', emoji: '📯', label: 'Боевой клич', fx: 'rally', desc: 'весь отряд бьёт на 15% сильнее' },
+  ],
+  BLADE: [
+    { id: 'RUSH', slot: '1', emoji: '⚡', label: 'Рывок', fx: 'rush', desc: 'первые 2 такта удар ×1.7 и мимо брони, но по тебе +25% урона весь раунд' },
+    { id: 'SMOKE', slot: '2', emoji: '🌫', label: 'Дымовая завеса', fx: 'smoke', desc: 'каждый третий удар врагов по отряду уходит в молоко' },
+  ],
+  SPARK: [
+    { id: 'WARD', slot: '1', emoji: '🔆', label: 'Святой щит', fx: 'ward', desc: 'в начале боя все получают щит на 20% своего HP' },
+    { id: 'HOPE', slot: '2', emoji: '🙏', label: 'Свет надежды', fx: 'hope', desc: 'на 3-м такте отряд лечится на 18% HP, упавшие встают' },
+  ],
+};
+const SKILL_NONE = '0';
+
+/** Цель удара героев в бою с боссом. */
+const TARGETS = {
+  BOSS: { code: 'B', emoji: '💀', label: 'Король-лич', desc: 'бить самого босса' },
+  ADDS: { code: 'A', emoji: '🦴', label: 'Прислужники', desc: 'сначала срубить костяных слуг: пока они живы, босс закрыт щитом и получает на 15% меньше' },
+};
+/** Костяные слуги: вызываются каждый раунд, живут только в нём. 1 слуга, 2 слуги при отряде из 4. */
+const ADDS = { name: 'Костяной слуга', hp: 30, atk: 9, def: 2, shieldedBossTaken: 0.85, count: (n) => (n >= 4 ? 2 : 1) };
 
 const BOSS = {
   name: 'Король-лич',
@@ -167,6 +197,8 @@ const ROASTS = {
 // Детерминированная симуляция автобоя. Чистая функция: на входе копии бойцов и ГСЧ,
 // на выходе новые HP, структурированный лог и статистика по каждому герою.
 
+const skillFx = (h) => (h.skill ? SKILLS[h.arch].find((x) => x.id === h.skill)?.fx ?? null : null);
+
 /** Сводит список объектов effects (модификатор + вариант) в один набор множителей. */
 function combineEffects(list) {
   const out = { dmg: {}, def: {}, heal: 1, hpOnStart: 0, enemyDmg: 1, enemyTaken: 1, enemyHp: 1, firstStrike: false };
@@ -187,7 +219,7 @@ const archMult = (table, arch) => (table.ALL ?? 1) * (table[arch] ?? 1);
 
 /**
  * @param {object} p
- * @param {Array<{id,arch,preset,hp,maxHp}>} p.heroes
+ * @param {Array<{id,arch,preset,hp,maxHp,skill?,target?}>} p.heroes  skill — id приёма, target — 'BOSS'|'ADDS'
  * @param {Array<{key,name,hp,maxHp,atk,def,isBoss?}>} p.enemies
  * @param {object[]} p.effects  список effects
  * @param {object} p.rng        из makeRng
@@ -197,16 +229,25 @@ const archMult = (table, arch) => (table.ALL ?? 1) * (table[arch] ?? 1);
  */
 function simulateFight({ heroes, enemies, effects, rng, ticks, intent = null, partySize = heroes.length }) {
   const fx = combineEffects(effects);
-  const H = heroes.map((h) => ({ ...h, selfHealUsed: false }));
+  const H = heroes.map((h) => ({ ...h, selfHealUsed: false, shield: 0, fx: skillFx(h) }));
   const E = enemies.map((e) => ({ ...e }));
   const log = [];
-  const stats = Object.fromEntries(H.map((h) => [h.id, { dmg: 0, healed: 0, taken: 0, downed: false, countered: false }]));
+  const stats = Object.fromEntries(H.map((h) => [h.id, { dmg: 0, healed: 0, taken: 0, downed: false, countered: false, skill: h.skill ?? null, target: h.target ?? null, addsKilled: 0 }]));
+  const has = (f) => H.some((h) => h.fx === f && h.hp > 0);
+  const hurt = (target, dmg) => { // щит впитывает урон первым
+    const absorbed = Math.min(target.shield || 0, dmg);
+    target.shield = (target.shield || 0) - absorbed;
+    const loss = Math.min(target.hp, dmg - absorbed);
+    target.hp -= loss;
+    return { loss, absorbed };
+  };
   const counterPreset = intent ? BOSS_INTENTS[intent].counter : null;
   for (const h of H) if (counterPreset && h.preset === counterPreset && h.hp > 0) stats[h.id].countered = true;
 
   const alive = (arr) => arr.filter((x) => x.hp > 0);
   const boss = E.find((e) => e.isBoss) || null;
   const bossHpStart = boss ? boss.hp : 0;
+  const fightWon = () => (boss ? boss.hp <= 0 : !alive(E).length);
 
   // Начало боя: потеря HP от модификатора (не убивает, минимум 1 HP)
   if (fx.hpOnStart < 0) {
@@ -217,6 +258,9 @@ function simulateFight({ heroes, enemies, effects, rng, ticks, intent = null, pa
     }
     log.push({ t: 0, kind: 'env', amount: Math.round(-fx.hpOnStart * 100) });
   }
+
+  // Святой щит
+  if (has('ward')) for (const h of alive(H)) h.shield = Math.round(h.maxHp * 0.2);
 
   const heroAct = (h, t) => {
     const a = ARCHETYPES[h.arch];
@@ -237,17 +281,23 @@ function simulateFight({ heroes, enemies, effects, rng, ticks, intent = null, pa
         log.push({ t, kind: 'heal', src: h.id, dst: wounded.id, amount: amt });
       }
     }
-    const targets = alive(E);
+    let targets = alive(E);
     if (!targets.length) return;
+    if (h.target === 'ADDS') targets = alive(E).filter((e) => e.isAdd).length ? alive(E).filter((e) => e.isAdd) : targets;
+    else if (h.target === 'BOSS') targets = alive(E).filter((e) => e.isBoss).length ? alive(E).filter((e) => e.isBoss) : targets;
     const target = h.preset === 'FOCUS' ? [...targets].sort((x, y) => x.hp - y.hp)[0] : targets[0];
+    const rush = h.fx === 'rush' && t <= 2;
     let base = a.atk * p.atk * archMult(fx.dmg, h.arch) * (countered ? COUNTER_BONUS.out : 1) * rng.spread();
+    if (rush) base *= 1.7;
+    if (has('rally')) base *= 1.15;
+    if (target.isBoss && E.some((e) => e.isAdd && e.hp > 0)) base *= ADDS.shieldedBossTaken;
     let crit = false;
     if (h.arch === 'BLADE' && rng.chance(0.2)) { base *= 1.8; crit = true; }
-    const def = target.def + (target.isBoss && intent === 'BULWARK' ? 8 : 0);
+    const def = rush ? 0 : target.def + (target.isBoss && intent === 'BULWARK' ? 8 : 0);
     const dmg = Math.min(target.hp, Math.max(1, Math.round(base * fx.enemyTaken) - def));
     target.hp -= dmg; stats[h.id].dmg += dmg;
     log.push({ t, kind: crit ? 'crit' : 'hit', src: h.id, dst: target.key, amount: dmg });
-    if (target.hp <= 0) log.push({ t, kind: 'enemy_down', dst: target.key });
+    if (target.hp <= 0) { log.push({ t, kind: 'enemy_down', dst: target.key }); if (target.isAdd) stats[h.id].addsKilled++; }
   };
 
   const enemyAct = (e, t) => {
@@ -255,32 +305,49 @@ function simulateFight({ heroes, enemies, effects, rng, ticks, intent = null, pa
     for (let i = 0; i < n; i++) {
       const targets = alive(H);
       if (!targets.length) return;
+      const taunter = targets.find((x) => x.fx === 'taunt');
       const guard = targets.find((x) => x.arch === 'GUARD');
-      const target = guard && rng.chance(0.6) ? guard : rng.pick(targets);
+      if (has('smoke') && rng.chance(1 / 3)) { log.push({ t, kind: 'miss', src: e.key }); continue; }
+      const target = taunter ?? (guard && rng.chance(0.6) ? guard : rng.pick(targets));
       const p = PRESETS[target.preset];
       const countered = counterPreset === target.preset;
       let base = e.atk * fx.enemyDmg * rng.spread();
       if (e.isBoss && intent === 'SMASH') base *= 1.4;
       if (e.isBoss && e.enraged) base *= BOSS.enrageAtk;
       if (countered) base *= COUNTER_BONUS.in;
+      if (target.fx === 'taunt') base *= 0.6;
+      if (target.fx === 'rush') base *= 1.25;
       const def = ARCHETYPES[target.arch].def * p.def * archMult(fx.def, target.arch);
-      const dmg = Math.min(target.hp, Math.max(1, Math.round(base) - Math.round(def)));
-      target.hp -= dmg; stats[target.id].taken += dmg;
+      const dmg = Math.max(1, Math.round(base) - Math.round(def));
+      const { loss } = hurt(target, dmg);
+      stats[target.id].taken += loss;
       log.push({ t, kind: 'hit', src: e.key, dst: target.id, amount: dmg });
       if (target.hp <= 0) { stats[target.id].downed = true; log.push({ t, kind: 'down', dst: target.id }); }
     }
   };
 
   for (let t = 1; t <= ticks; t++) {
+    if (t === 3) {
+      const caster = H.find((h) => h.fx === 'hope' && h.hp > 0);
+      if (caster) {
+        for (const h of H) {
+          const was = h.hp;
+          if (h.hp <= 0) h.hp = Math.round(h.maxHp * 0.2);
+          else h.hp = Math.min(h.maxHp, h.hp + Math.round(h.maxHp * 0.18 * fx.heal));
+          const amt = h.hp - was;
+          if (amt > 0) { stats[caster.id].healed += amt; log.push({ t, kind: 'heal', src: caster.id, dst: h.id, amount: amt }); }
+        }
+      }
+    }
     const order = t === 1 && fx.firstStrike ? ['E', 'H'] : ['H', 'E'];
     for (const side of order) {
       if (side === 'H') for (const h of H) { if (h.hp > 0) heroAct(h, t); }
-      else for (const e of E) { if (e.hp > 0) enemyAct(e, t); }
+      else for (const e of E) { if (e.hp > 0 && !(boss && boss.hp <= 0)) enemyAct(e, t); }
       if (boss && !boss.enraged && boss.hp > 0 && boss.hp <= boss.maxHp * BOSS.enrageAt) {
         boss.enraged = true; log.push({ t, kind: 'enrage', dst: boss.key });
       }
     }
-    if (!alive(E).length || !alive(H).length) break;
+    if (fightWon() || !alive(H).length) break;
   }
 
   // Перезагрузка: босс лечится, если отряд не сбил 15% его HP за раунд
@@ -289,8 +356,8 @@ function simulateFight({ heroes, enemies, effects, rng, ticks, intent = null, pa
     boss.hp += amt; log.push({ t: ticks, kind: 'boss_heal', dst: boss.key, amount: amt });
   }
 
-  for (const h of H) delete h.selfHealUsed;
-  return { heroes: H, enemies: E, log, stats, won: alive(E).length === 0, wiped: alive(H).length === 0 };
+  for (const h of H) { delete h.selfHealUsed; delete h.shield; delete h.fx; }
+  return { heroes: H, enemies: E, log, stats, won: fightWon(), wiped: alive(H).length === 0 };
 }
 
 // ---- src/protocol.js
@@ -302,6 +369,7 @@ const PROTOCOL = 't1';
 const MAX_BYTES = 64;
 
 const ARCH_BY_CODE = Object.fromEntries(Object.entries(ARCHETYPES).map(([k, v]) => [v.code, k]));
+const TARGET_BY_CODE = Object.fromEntries(Object.entries(TARGETS).map(([k, v]) => [v.code, k]));
 const PRESET_BY_CODE = Object.fromEntries(Object.entries(PRESETS).map(([k, v]) => [v.code, k]));
 
 /** Команды: action — тип для reduce, ui — действие интерфейса, которое бот обрабатывает сам. */
@@ -313,8 +381,11 @@ const COMMANDS = {
   P: { action: 'PRESET', arg: (c) => ({ preset: PRESET_BY_CODE[c] }) },
   V: { action: 'VOTE', arg: (c) => ({ choice: c === 'A' || c === 'B' ? c : undefined }) },
   R: { action: 'READY' },
+  K: { action: 'SKILL', arg: (c) => ({ slot: c === '0' || c === '1' || c === '2' ? c : undefined }) },
+  G: { action: 'TARGET', arg: (c) => ({ target: TARGET_BY_CODE[c] }) },
   M: { ui: 'MENU' }, // открыть личное эфемерное меню (класс, пресет)
   T: { ui: 'TOP' }, // эфемерно «Отряд и топ»
+  C: { ui: 'CLOSE' }, // закрыть личное эфемерное меню
 };
 
 /** Длина строки в байтах UTF-8 без TextEncoder (его может не быть в рантайме). */
@@ -392,6 +463,7 @@ const ERRORS = {
   NOT_LEADER: 'Это может только лидер рейда',
   NOT_ENOUGH: 'Нужен хотя бы один игрок',
   BAD_GM: 'Ответ GM не прошёл проверку',
+  COOLDOWN: 'Приём ещё перезаряжается, он вернётся в следующем раунде',
 };
 
 const clone = (x) => JSON.parse(JSON.stringify(x));
@@ -452,7 +524,8 @@ function createMatch({ matchId, chatId = null, leaderId, mode = 'FAST', seed, no
 /**
  * Применяет действие игрока или системы.
  * Действия игроков: { type, userId, name?, phaseSeq?, ...args }
- *   JOIN {arch}, LEAVE, START, CANCEL, PRESET {preset}, VOTE {choice:'A'|'B'}, READY
+ *   JOIN {arch}, LEAVE, START, CANCEL, PRESET {preset}, VOTE {choice:'A'|'B'}, READY,
+ *   SKILL {slot:'1'|'2'|'0'} и TARGET {target:'BOSS'|'ADDS'} (только бой с боссом)
  * Системные: { type:'GM_SCENE', phaseSeq, scene }
  * Перед действием движок сам закрывает просроченную фазу, поэтому поздний клик получит STALE.
  */
@@ -512,7 +585,29 @@ function reduce(state, action, now) {
       if (!PRESETS[action.preset]) return fail('BAD_ARG');
       me.preset = action.preset;
       events.push({ type: 'PRESET_SET', userId: uid, preset: action.preset, phase: s.phase });
-      if (s.phase === 'BOSS') { me.acted = true; maybeCloseEarly(s, now, events); }
+      // в бою с боссом выбор несколько (стойка, приём, цель), поэтому раунд закрывает только «Готов» (READY)
+      return ok();
+    }
+    case 'SKILL': {
+      if (!me) return fail('NOT_IN_MATCH');
+      if (s.phase !== 'BOSS') return fail('WRONG_PHASE');
+      const slot = String(action.slot);
+      if (slot === SKILL_NONE) me.skill = null;
+      else {
+        const sk = SKILLS[me.arch].find((x) => x.slot === slot);
+        if (!sk) return fail('BAD_ARG');
+        if (me.skillCd > 0) return fail('COOLDOWN');
+        me.skill = sk.id;
+      }
+      events.push({ type: 'SKILL_SET', userId: uid, skill: me.skill });
+      return ok();
+    }
+    case 'TARGET': {
+      if (!me) return fail('NOT_IN_MATCH');
+      if (s.phase !== 'BOSS') return fail('WRONG_PHASE');
+      if (!TARGETS[action.target]) return fail('BAD_ARG');
+      me.target = action.target;
+      events.push({ type: 'TARGET_SET', userId: uid, target: me.target });
       return ok();
     }
     case 'READY': {
@@ -572,7 +667,7 @@ function newPlayer(id, name, arch) {
   const a = ARCHETYPES[arch];
   return {
     id, name: cleanName(name, id), arch, preset: DEFAULT_PRESET[arch],
-    hp: a.hp, maxHp: a.hp, acted: false, vote: null,
+    hp: a.hp, maxHp: a.hp, acted: false, vote: null, skill: null, skillCd: 0, target: 'BOSS',
     stats: { dmg: 0, bossDmg: 0, healed: 0, taken: 0, downs: 0 },
   };
 }
@@ -580,7 +675,7 @@ function newPlayer(id, name, arch) {
 function beginPhase(s, phase, step, now) {
   s.phase = phase; s.step = step; s.phaseSeq++;
   s.phaseStartedAt = now; s.deadline = now + phaseMs(s, phase);
-  for (const p of s.players) { p.acted = false; p.vote = null; }
+  for (const p of s.players) { p.acted = false; p.vote = null; p.skill = null; p.target = 'BOSS'; }
 }
 
 function openRoom(s, k, now, events) {
@@ -603,15 +698,16 @@ function openBoss(s, round, now, events) {
   const n = s.players.length;
   if (!s.boss) {
     const maxHp = Math.round(BOSS.hpByParty[Math.min(n, BOSS.hpByParty.length - 1)] * (1 + s.buffs.bossHpPct));
-    s.boss = { name: BOSS.name, hp: maxHp, maxHp, atk: BOSS.atkBase + BOSS.atkPerPlayer * n, def: BOSS.def, enraged: false, intent: null };
+    s.boss = { name: BOSS.name, hp: maxHp, maxHp, atk: BOSS.atkBase + BOSS.atkPerPlayer * n, def: BOSS.def, enraged: false, intent: null, adds: 0 };
   }
   const intents = Object.keys(BOSS_INTENTS).filter((i) => i !== s.boss.intent);
   s.boss.intent = rng.pick(intents);
   for (const p of s.players) if (p.hp <= 0) p.hp = Math.round(p.maxHp * BOSS.reviveHpPct);
+  s.boss.adds = ADDS.count(n);
   const it = BOSS_INTENTS[s.boss.intent];
   s.scene = {
     sceneId: `BOSS_${s.boss.intent}`, source: 'fallback', artTag: 'boss', enemy: null,
-    title: s.boss.name, text: it.text,
+    title: s.boss.name, text: it.omen,
     modifier: 'MOD_NONE', roast: s.scene?.roast ?? null, choices: [],
   };
   beginPhase(s, 'BOSS', round, now);
@@ -644,7 +740,7 @@ function tallyVotes(s, rng) {
 }
 
 function heroesFromPlayers(s) {
-  return s.players.filter((p) => p.hp > 0).map((p) => ({ id: p.id, arch: p.arch, preset: p.preset, hp: p.hp, maxHp: p.maxHp }));
+  return s.players.filter((p) => p.hp > 0).map((p) => ({ id: p.id, arch: p.arch, preset: p.preset, hp: p.hp, maxHp: p.maxHp, skill: p.skill, target: p.target }));
 }
 
 function applyFight(s, result, isBoss) {
@@ -660,6 +756,7 @@ function applyFight(s, result, isBoss) {
     fighters.push({
       user_id: p.id, archetype: p.arch, preset: p.preset, hp_before: hpBefore, hp_after: p.hp, max_hp: p.maxHp,
       dmg_dealt: st.dmg, healed: st.healed, downed: st.downed || (hpBefore <= 0), countered: st.countered, sat_out: !h,
+      skill: st.skill ?? null, target: isBoss ? (st.target ?? null) : null,
     });
   }
   return fighters;
@@ -716,17 +813,25 @@ function resolveBoss(s, now, events, byDeadline) {
   const intent = b.intent;
   const res = simulateFight({
     heroes: heroesFromPlayers(s),
-    enemies: [{ key: 'BOSS', name: b.name, hp: b.hp, maxHp: b.maxHp, atk: b.atk, def: b.def, isBoss: true, enraged: b.enraged }],
+    enemies: [
+      { key: 'BOSS', name: b.name, hp: b.hp, maxHp: b.maxHp, atk: b.atk, def: b.def, isBoss: true, enraged: b.enraged },
+      ...Array.from({ length: b.adds || 0 }, (_, i) => ({ key: `ADD${i + 1}`, name: ADDS.name, hp: ADDS.hp, maxHp: ADDS.hp, atk: ADDS.atk, def: ADDS.def, isAdd: true })),
+    ],
     effects: [MODIFIERS[s.scene.modifier].effects, { dmg_mult: { ALL: 1 + s.buffs.bossDmg } }],
     rng, ticks: LIMITS.ticksPerFight, intent, partySize: s.players.length,
   });
   const fighters = applyFight(s, res, true);
+  // перезарядка приёмов: потратил в этом раунде — недоступен в следующем
+  for (const p of s.players) {
+    const used = p.skill && res.heroes.some((h) => h.id === p.id);
+    p.skillCd = used ? SKILL_COOLDOWN_ROUNDS : Math.max(0, p.skillCd - 1);
+  }
   b.hp = res.enemies[0].hp; b.enraged = res.enemies[0].enraged || false;
   const killed = b.hp <= 0;
   const report = {
     phase: 'BOSS', step: r, outcome: killed ? 'WIN' : 'LOSS', choice_id: null, by_deadline: byDeadline,
     modifier_id: s.scene.modifier, scene_id: s.scene.sceneId, wiped: res.wiped, fighters,
-    boss: { intent, hp_before: hpBefore, hp_after: b.hp, max_hp: b.maxHp, enraged: b.enraged },
+    boss: { intent, hp_before: hpBefore, hp_after: b.hp, max_hp: b.maxHp, enraged: b.enraged, adds: b.adds || 0, adds_killed: res.enemies.filter((e) => e.isAdd && e.hp <= 0).length },
   };
   record(s, report, res.log, events, 'BOSS_ROUND_RESOLVED');
   if (killed) finish(s, 'VICTORY', now, events);
@@ -864,11 +969,13 @@ function lastResultView(s) {
     else lines.push('Отряд отступил. Босс стал крепче: +10% HP');
   } else {
     lines.push(`Босс: ${r.boss.hp_before} → ${r.boss.hp_after} HP${r.boss.enraged ? ' · в ярости' : ''}`);
+    if (r.boss.adds) lines.push(r.boss.adds_killed >= r.boss.adds ? `🦴 Слуги развеяны (${r.boss.adds_killed}/${r.boss.adds})` : `🦴 Слуг срублено: ${r.boss.adds_killed}/${r.boss.adds}`);
   }
   for (const f of r.fighters) {
     if (f.sat_out) { lines.push(`${ARCHETYPES[f.archetype].emoji} ${name(f.user_id)}: без сознания`); continue; }
     const bits = [`${f.dmg_dealt} урона`];
     if (f.healed) bits.push(`${f.healed} лечения`);
+    if (f.skill) { const sk = SKILLS[f.archetype].find((x) => x.id === f.skill); if (sk) bits.push(`${sk.emoji} ${sk.label}`); }
     if (f.countered) bits.push('контр!');
     if (f.downed) bits.push('без сил');
     lines.push(`${ARCHETYPES[f.archetype].emoji} ${name(f.user_id)}: ${bits.join(', ')}`);
@@ -903,7 +1010,8 @@ function buildBoardViewModel(s) {
         const it = s.boss.intent ? BOSS_INTENTS[s.boss.intent] : null;
         return {
           name: s.boss.name, emoji: '💀', hp: s.boss.hp, maxHp: s.boss.maxHp, pct: pct(s.boss.hp, s.boss.maxHp), enraged: s.boss.enraged,
-          intent: it && s.phase === 'BOSS' ? { id: s.boss.intent, label: it.label, hint: it.hint, counter: it.counter, counterLabel: PRESETS[it.counter].label } : null,
+          intent: it && s.phase === 'BOSS' ? { id: s.boss.intent, label: it.label, omen: it.omen } : null,
+          adds: s.phase === 'BOSS' && s.boss.adds ? { count: s.boss.adds, name: ADDS.name } : null,
         };
       })()
       : null,
@@ -943,8 +1051,8 @@ function boardButtons(s) {
     }
     case 'BOSS':
       return [
-        Object.values(PRESETS).map((p) => b(`${p.emoji} ${p.label}`, 'P', p.code)),
-        [b('✅ Оставить стойку', 'R'), b('👥 Отряд', 'T')],
+        [b('⚙️ Мой ход', 'M')],
+        [b('✅ Готов', 'R'), b('👥 Отряд', 'T')],
       ];
     default:
       return [];
@@ -964,7 +1072,7 @@ function buildPersonalViewModel(s, userId) {
       lines: canJoin
         ? ['Ты ещё не в отряде. Выбери класс:', ...Object.values(ARCHETYPES).map((x) => `${x.emoji} ${x.label}: ${x.desc}`)]
         : ['Отряд уже в бою, следи за доской.'],
-      buttons: canJoin ? [Object.values(ARCHETYPES).map((a) => b(`${a.emoji} ${a.label}`, 'J', a.code))] : [],
+      buttons: [...(canJoin ? [Object.values(ARCHETYPES).map((a) => b(`${a.emoji} ${a.label}`, 'J', a.code))] : []), [b('✖ Закрыть', 'C')]],
     };
   }
   const a = ARCHETYPES[me.arch];
@@ -976,17 +1084,34 @@ function buildPersonalViewModel(s, userId) {
     `Стойка сейчас: ${cur.emoji} ${cur.label}`,
     ...Object.values(PRESETS).map((p) => `${p.emoji} ${p.label}: ${p.desc} (${p.hint})`),
   ];
-  if (s.phase === 'BOSS' && s.boss?.intent) {
-    const it = BOSS_INTENTS[s.boss.intent];
-    lines.push('', `💀 Лич готовит «${it.label}». Лучший ответ: ${PRESETS[it.counter].emoji} ${PRESETS[it.counter].label}`);
+  const skills = SKILLS[me.arch];
+  const curSkill = skills.find((x) => x.id === me.skill) ?? null;
+  if (s.phase === 'BOSS') {
+    if (s.boss?.intent) lines.push('', `💀 ${BOSS_INTENTS[s.boss.intent].omen}`);
+    lines.push('', `Приём: ${curSkill ? `${curSkill.emoji} ${curSkill.label}` : 'не выбран'}${me.skillCd > 0 ? ' (⏳ приёмы отдыхают в этом раунде)' : ''}`);
+    for (const x of skills) lines.push(`${x.emoji} ${x.label}: ${x.desc}`);
+    lines.push('После приёма он отдыхает раунд: решай, тратить сейчас или поберечь.');
+    lines.push('', `Цель: ${TARGETS[me.target].emoji} ${TARGETS[me.target].label}`);
+    for (const t of Object.values(TARGETS)) lines.push(`${t.emoji} ${t.label}: ${t.desc}`);
+    if (s.boss?.adds) lines.push(`Сейчас рядом с боссом: ${s.boss.adds} × ${ADDS.name}.`);
   }
   const buttons = [];
   if (s.phase !== 'SUMMARY') {
     buttons.push(Object.values(PRESETS).map((p) => b(`${p.code === cur.code ? '● ' : ''}${p.emoji} ${p.label}`, 'P', p.code)));
   }
+  if (s.phase === 'BOSS') {
+    buttons.push([
+      ...skills.map((x) => b(`${x.id === me.skill ? '● ' : ''}${me.skillCd > 0 ? '⏳ ' : ''}${x.emoji} ${x.label}`, 'K', x.slot)),
+      b(`${!me.skill ? '● ' : ''}Без приёма`, 'K', '0'),
+    ]);
+    buttons.push(Object.values(TARGETS).map((t) => b(`${t.code === TARGETS[me.target].code ? '● ' : ''}${t.emoji} ${t.label}`, 'G', t.code)));
+    buttons.push([b(me.acted ? '✅ Готов (жду остальных)' : '✅ Готов', 'R')]);
+  }
   if (s.phase === 'LOBBY') {
     buttons.push(Object.values(ARCHETYPES).map((x) => b(`${x.code === a.code ? '● ' : ''}${x.emoji} ${x.label}`, 'J', x.code)));
-    buttons.push([b('🚪 Выйти', 'L')]);
+    buttons.push([b('🚪 Выйти', 'L'), b('✖ Закрыть', 'C')]);
+  } else {
+    buttons.push([b('✖ Закрыть', 'C')]);
   }
   return { joined: true, me: partyRow(s, me), lines, buttons };
 }
@@ -1064,7 +1189,8 @@ function renderBoardHtml(vm, opts = {}) {
   if (vm.boss) {
     L.push('');
     L.push(`💀 <b>${esc(vm.boss.name)}</b> ${bar(vm.boss.pct)} ${vm.boss.hp}/${vm.boss.maxHp}${vm.boss.enraged ? ' 🔥' : ''}`);
-    if (vm.boss.intent) L.push(`Готовит «${esc(vm.boss.intent.label)}»: ${esc(vm.boss.intent.hint)}. Лучший ответ: <b>${esc(vm.boss.intent.counterLabel)}</b>`);
+    if (vm.boss.intent) L.push(`Готовит «${esc(vm.boss.intent.label)}»: <i>${esc(vm.boss.intent.omen)}</i>`);
+    if (vm.boss.adds) L.push(`🦴 ${vm.boss.adds.count} × ${esc(vm.boss.adds.name)}: пока живы, босс прикрыт щитом`);
   }
   L.push('');
   if (!vm.party.length) L.push('<i>Отряд пуст. Выбери класс, чтобы вступить.</i>');
@@ -1121,5 +1247,5 @@ function renderPersonalHtml(pvm) {
   };
 }
 
-const content = Object.freeze({ ENGINE_VERSION, SCHEMA_VERSION, MODES, LIMITS, ARCHETYPES, PRESETS, DEFAULT_PRESET, MODIFIERS, CHOICES, ENEMIES, ROOM_SCALE, ROOM_RULES, SCENES, BOSS_INTENTS, COUNTER_BONUS, BOSS, ROASTS });
+const content = Object.freeze({ ENGINE_VERSION, SCHEMA_VERSION, MODES, LIMITS, ARCHETYPES, PRESETS, DEFAULT_PRESET, MODIFIERS, CHOICES, ENEMIES, ROOM_SCALE, ROOM_RULES, SCENES, BOSS_INTENTS, COUNTER_BONUS, SKILL_COOLDOWN_ROUNDS, SKILLS, SKILL_NONE, TARGETS, ADDS, BOSS, ROASTS });
 export { createMatch, reduce, checkDeadlines, nextDeadline, validateGmScene, ERRORS, PHASES, OUTCOMES, buildBoardViewModel, buildPersonalViewModel, toWidgetData, WIDGET_ENUMS, encodeButton, decodeButton, buttonToAction, utf8Bytes, MAX_BYTES, renderBoardHtml, renderPersonalHtml, renderWidgetCaption, bar, formatDeadline, simulateFight, combineEffects, content };

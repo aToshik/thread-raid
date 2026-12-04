@@ -1,7 +1,10 @@
 // Баланс-симуляция: node tools/balance.js [матчей=2000]
-// Политики: random — случайные пресеты и голоса; smart — в бою с боссом ставит контр-пресет.
+// Политики (бой с боссом):
+//   random — случайные стойка, приём и цель;
+//   blind  — не знает контр-стойку (подсказки убраны), стойка по умолчанию, приём тратит сразу, бьёт босса;
+//   smart  — читает намёк: контр-стойка, приём под намерение, срубает слуг, когда они мешают.
 import { createMatch, reduce } from '../src/engine.js';
-import { BOSS_INTENTS } from '../src/content.js';
+import { BOSS_INTENTS, SKILLS } from '../src/content.js';
 
 const N = Number(process.argv[2] || 2000);
 const ARCH = ['GUARD', 'BLADE', 'SPARK'];
@@ -22,8 +25,27 @@ function play(seed, n, policy) {
         if (s.phase !== 'ROOM') break;
         s = reduce(s, { type: 'VOTE', userId: p.id, choice: r(guard * 13) < 0.5 ? 'A' : 'B' }, t).state;
       } else if (s.phase === 'BOSS') {
-        const pre = policy === 'smart' ? BOSS_INTENTS[s.boss.intent].counter : PRE[Math.floor(r(guard * 11 + Number(p.id.slice(1))) * 3)];
+        const me = s.players.find((x) => x.id === p.id);
+        const k = Number(p.id.slice(1));
+        const intent = s.boss.intent;
+        let pre; let slot = '0'; let target = 'BOSS';
+        if (policy === 'random') {
+          pre = PRE[Math.floor(r(guard * 11 + k) * 3)];
+          if (me.skillCd === 0) slot = ['0', '1', '2'][Math.floor(r(guard * 5 + k * 3) * 3)];
+          target = r(guard * 17 + k) < 0.5 ? 'BOSS' : 'ADDS';
+        } else if (policy === 'blind') {
+          pre = me.preset;
+          if (me.skillCd === 0) slot = '1';
+        } else {
+          pre = BOSS_INTENTS[intent].counter;
+          const pick = { GUARD: { SMASH: '1', BULWARK: '2', CHANNEL: '2' }, BLADE: { SMASH: '2', BULWARK: '1', CHANNEL: '1' }, SPARK: { SMASH: '1', BULWARK: '1', CHANNEL: '2' } };
+          if (me.skillCd === 0) slot = pick[me.arch][intent];
+          target = s.boss.adds && s.boss.hp > s.boss.maxHp * 0.25 && k % 2 === 0 ? 'ADDS' : 'BOSS';
+        }
         s = reduce(s, { type: 'PRESET', userId: p.id, preset: pre }, t).state;
+        s = reduce(s, { type: 'SKILL', userId: p.id, slot }, t).state;
+        s = reduce(s, { type: 'TARGET', userId: p.id, target }, t).state;
+        s = reduce(s, { type: 'READY', userId: p.id }, t).state;
       }
       if (s.phase === 'SUMMARY') break;
     }
@@ -31,7 +53,7 @@ function play(seed, n, policy) {
   return s;
 }
 
-for (const policy of ['random', 'smart']) {
+for (const policy of ['random', 'blind', 'smart']) {
   console.log(`\n=== policy: ${policy} ===`);
   for (const n of [1, 2, 3, 4]) {
     let wins = 0; let rooms = 0; let roomWins = 0; let rounds = 0; let hpLeft = 0; let downs = 0;

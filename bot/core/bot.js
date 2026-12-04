@@ -28,7 +28,29 @@ export const DEFAULT_CONFIG = Object.freeze({
   deferBoard: false,
   tzOffsetMin: 180,
   sweepLimit: 20,
+  /** Баннер смены фазы: сколько висит, и сколько доска ждёт после него (только где есть интервал, deferBoard). */
+  bannerTtlMs: 12e3,
+  bannerHoldMs: 2500,
+  /** Личное меню игрока удаляется само через это время или при смене фазы. */
+  ephTtlMs: 120e3,
 });
+
+const escHtml = (x) => String(x).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+/** Текст баннера смены фазы: итог прошлого этапа и куда отряд идёт дальше. null — баннер не нужен. */
+export function phaseBanner(s) {
+  if (s.phase !== 'ROOM' && s.phase !== 'BOSS') return null;
+  const lr = s.lastResult?.report;
+  let prev = '⚔️ Рейд начался!';
+  if (lr?.phase === 'ROOM') prev = lr.outcome === 'WIN' ? `✅ Комната ${lr.step} пройдена` : `❌ Комната ${lr.step} провалена, босс окреп`;
+  else if (lr?.phase === 'BOSS') prev = `💥 Раунд ${lr.step}: босс ${lr.boss.hp_before} → ${lr.boss.hp_after} HP`;
+  else if (s.phase === 'BOSS') prev = '✅ Комнаты позади';
+  const next = s.phase === 'ROOM'
+    ? `🚪 Комната ${s.step} из ${content.LIMITS.rooms}`
+    : `💀 Босс · раунд ${s.step} из ${content.LIMITS.bossRounds}`;
+  const title = s.scene?.title ? `\n«${escHtml(s.scene.title)}»` : '';
+  return `${prev}\n\n<b>${next}</b>${title}\n👇 Новая карточка закреплена выше`;
+}
 
 /** Короткий хэш строки, чтобы не слать правку с тем же содержимым. */
 function hash32(str) {
@@ -44,7 +66,12 @@ const ACK = {
   CANCEL: () => 'Рейд отменён',
   PRESET: (a) => { const x = content.PRESETS[a.preset]; return `Стойка ${x.emoji} ${x.label}: ${x.desc} (${x.hint})`; },
   VOTE: (a) => `Голос за ${a.choice} принят`,
-  READY: () => 'Оставляешь стойку, ждём остальных',
+  READY: () => 'Готов! Ждём остальных',
+  SKILL: (a) => {
+    if (a.slot === '0') return 'Приём не берёшь в этом раунде';
+    return 'Приём выбран, он отдохнёт раунд после боя';
+  },
+  TARGET: (a) => { const x = content.TARGETS[a.target]; return `Цель: ${x.emoji} ${x.label}`; },
 };
 
 const HELP = [
@@ -56,9 +83,9 @@ const HELP = [
   '/cancel — отменить рейд (только лидер)',
   '',
   'Как играть: выбери класс на доске (⚔️ Воин, 🗡 Разбойник, ✨ Клирик). Лидер жмёт «Старт».',
-  'В трёх комнатах голосуйте за вариант A или B. Потом бой с Королём-личом: он заранее показывает,',
-  'что готовит, и правильная стойка (🔥 Ярость, 🛡 Защита, 🎯 Прицел) даёт бонус.',
-  'Кнопка «⚙️ Мой герой» открывает личное меню, его видишь только ты.',
+  'В трёх комнатах голосуйте за вариант A или B. Потом бой с Королём-личом: читай намёки в описании,',
+  'выбирай стойку, приём класса (после него он отдыхает раунд) и цель: босс или его слуги.',
+  'Кнопки «⚙️ Мой герой» и «⚙️ Мой ход» открывают личное меню, его видишь только ты, закрывается крестиком.',
 ].join('\n');
 
 export function createBot(deps) {
@@ -76,7 +103,8 @@ export function createBot(deps) {
     // Сначала сам апдейт: ответ на клик должен уйти за пару секунд, иначе Telegram его отклонит.
     // Просроченные фазы и отложенные доски догоняем после ответа.
     try {
-      if (u.message?.text) await onMessage(u.message);
+      if (u.message?.pinned_message) await onPinnedService(u.message);
+      else if (u.message?.text) await onMessage(u.message);
       else if (u.callback_query) await onCallback(u.callback_query);
       else if (u.widget_query) await onWidgetQuery(u.widget_query);
     } catch (e) {
@@ -95,6 +123,7 @@ export function createBot(deps) {
         const dl = checkDeadlines(row.state, t);
         if (dl.changed) await commit(row, dl.state, dl.events, { inline: false });
         await flushBoard(row);
+        await cleanup(row);
         await save(row);
       } catch (e) { log({ event: 'sweep_row_error', chatId: row.chatId, error: String(e?.stack || e) }); }
     }
@@ -139,12 +168,15 @@ export function createBot(deps) {
       return save(existing);
     }
     const t = now();
+    if (existing?.board.pin === 'ok' && existing.board.msgId) {
+      await api('unpinChatMessage', { chat_id: chatId, message_id: existing.board.msgId }); // старая итоговая доска
+    }
     const state = createMatch({ matchId: `${chatId}:${t}`, chatId, leaderId: String(m.from.id), mode, now: t });
     const row = {
       chatId: String(chatId), chatType: m.chat.type, state,
-      meta: { voters: [], lastVoters: [], recentTitles: [], recentSceneIds: [], gm: [] },
+      meta: { voters: [], lastVoters: [], recentTitles: [], recentSceneIds: [], gm: [], eph: {}, banner: null, bannerMsg: null },
       // режим доски выбираем заново на каждый рейд: так виджет включится сам, когда Telegram его разрешит
-      board: { mode: null, msgId: null, dirty: true, force: true, hash: null, editedAt: 0, retryAt: 0, failed: [], sent: [] },
+      board: { mode: null, msgId: null, dirty: true, force: true, hash: null, editedAt: 0, retryAt: 0, failed: [], sent: [], pin: 'pending', holdUntil: 0 },
       outbox: [],
       wakeAt: null,
     };
@@ -167,6 +199,7 @@ export function createBot(deps) {
     const parsed = buttonToAction(data, from, row.state);
     if (parsed.error) return reply(ERRORS[parsed.error] ?? 'Ошибка');
     if (parsed.ui === 'MENU') return { ui: 'MENU', row };
+    if (parsed.ui === 'CLOSE') return { ui: 'CLOSE', row };
     if (parsed.ui === 'TOP') return reply(squadText(row.state), { alert: true });
 
     const res = reduce(row.state, parsed.action, now());
@@ -194,6 +227,11 @@ export function createBot(deps) {
       await sendPersonal(ui.row, q);
       answered = true;
     }
+    if (ui?.ui === 'CLOSE') {
+      await api('answerCallbackQuery', { callback_query_id: q.id });
+      answered = true;
+      await closePersonal(ui.row, q.from.id, ephemeralId);
+    }
     if (!answered) await api('answerCallbackQuery', { callback_query_id: q.id });
   }
 
@@ -205,6 +243,7 @@ export function createBot(deps) {
     };
     const ui = await onButton({ data: w.data, from: w.from, chatId: w.chat?.id ?? null, reply });
     if (ui?.ui === 'MENU') await reply(personalText(ui.row.state, w.from.id));
+    else if (ui?.ui === 'CLOSE') await reply('Закрыто');
     else if (!answered) await reply('Принято');
   }
 
@@ -221,6 +260,14 @@ export function createBot(deps) {
       chat_id: row.chatId, ...msg,
       ephemeral_message_parameters: { receiver_user_id: q.from.id, callback_query_id: q.id },
     });
+    if (r.ok) {
+      const newId = r.result?.ephemeral_message_id ?? null;
+      const eph = (row.meta.eph ??= {});
+      const prev = eph[q.from.id];
+      if (newId != null) eph[q.from.id] = { id: newId, chatId: row.chatId, at: now(), seq: row.state.phaseSeq };
+      // повторное открытие заменяет прошлое меню, а не копит их
+      if (prev && prev.id !== newId) await dropEphemeral(row, q.from.id, prev.id);
+    }
     await save(row);
     if (r.ok) return api('answerCallbackQuery', { callback_query_id: q.id });
     log({ event: 'ephemeral_failed', code: r.error_code, description: r.description });
@@ -238,8 +285,49 @@ export function createBot(deps) {
     const r = await chatApi(fresh, 'editEphemeralMessageText', {
       chat_id: eph.chatId, ephemeral_message_id: eph.id, receiver_user_id: userId, ...msg,
     });
+    const e = fresh.meta.eph?.[userId];
+    if (e && e.id === eph.id) e.at = now(); // пока игрок листает меню, не удаляем
     if (!r.ok && !/not modified/i.test(r.description || '')) log({ event: 'ephemeral_edit_failed', code: r.error_code, description: r.description });
     await save(fresh);
+  }
+
+  /** Удалить эфемерное меню. true — убрано или уже нет, false — не вышло из-за лимита, повторим позже. */
+  async function dropEphemeral(row, userId, id) {
+    const r = await chatApi(row, 'deleteEphemeralMessage', { chat_id: row.chatId, ephemeral_message_id: id, receiver_user_id: userId });
+    if (r.ok) return true;
+    if (r.error_code === 429) return false;
+    log({ event: 'ephemeral_delete_failed', code: r.error_code, description: r.description });
+    return true; // уже удалено или Telegram не даёт: не зацикливаемся
+  }
+
+  /** Кнопка «Закрыть» в личном меню. */
+  async function closePersonal(row, userId, clickedId) {
+    const eph = (row.meta.eph ??= {});
+    const id = clickedId ?? eph[userId]?.id;
+    if (id == null) return;
+    if (await dropEphemeral(row, userId, id)) { if (eph[userId]?.id === id) delete eph[userId]; }
+    await save(row);
+  }
+
+  /** Фоновая уборка: старые личные меню, баннер смены фазы. */
+  async function cleanup(row) {
+    const t = now();
+    const eph = (row.meta.eph ??= {});
+    for (const [uid, e] of Object.entries(eph)) {
+      if (e.seq === row.state.phaseSeq && t - e.at < cfg.ephTtlMs && row.state.phase !== 'SUMMARY') continue;
+      if (await dropEphemeral(row, uid, e.id)) delete eph[uid]; else break;
+    }
+    const bm = row.meta.bannerMsg;
+    if (bm && t >= bm.deleteAt) {
+      const r = await chatApi(row, 'deleteMessage', { chat_id: row.chatId, message_id: bm.id });
+      if (r.ok || r.error_code !== 429) row.meta.bannerMsg = null;
+    }
+  }
+
+  /** Служебное «бот закрепил сообщение» убираем, если хватает прав. */
+  async function onPinnedService(m) {
+    if (!m.from?.is_bot || (deps.botUsername && m.from.username?.toLowerCase() !== deps.botUsername.toLowerCase())) return;
+    await api('deleteMessage', { chat_id: m.chat.id, message_id: m.message_id });
   }
 
   function squadText(s) {
@@ -266,6 +354,8 @@ export function createBot(deps) {
     row.board.dirty = true;
     if (row.state.phaseSeq !== old.phaseSeq) {
       row.board.force = true; // смена фазы: без паузы editGapMs
+      const text = phaseBanner(row.state);
+      if (text) row.meta.banner = { text, at: now(), seq: row.state.phaseSeq };
       log({ event: 'phase', chatId: row.chatId, phase: row.state.phase, step: row.state.step, by: events.some((e) => e.type === 'DEADLINE') ? 'deadline' : 'players' });
     }
     if (events.some((e) => e.type === 'MATCH_ENDED')) await queueChronicle(row);
@@ -391,7 +481,10 @@ export function createBot(deps) {
       if (!r.ok && r.error_code === 429) return;
       row.outbox.shift();
     }
+    await flushBanner(row);
+    if (b.msgId && b.pin === 'pending') await pinBoard(row);
     if (!b.dirty) return;
+    if (t < (b.holdUntil || 0)) return; // пауза после баннера, чтобы смену фазы заметили
     if (!b.force && t - (b.editedAt || 0) < cfg.editGapMs) return;
     if (budgetLeft(row, t) <= cfg.reserve) return; // оставляем запас на личные меню игроков
     if (!b.msgId) { await sendBoard(row); return; }
@@ -403,6 +496,37 @@ export function createBot(deps) {
     } else if (r.error_code !== 429) {
       log({ event: 'board_edit_failed', chatId: row.chatId, code: r.error_code, description: r.description });
       b.msgId = null; // сообщение удалили или правка невозможна: в следующий раз пришлём новую
+    }
+  }
+
+  /** Баннер смены фазы: отдельное сообщение (с уведомлением), через несколько секунд само удаляется. */
+  async function flushBanner(row) {
+    const bn = row.meta.banner;
+    if (!bn) return;
+    const t = now();
+    if (bn.seq !== row.state.phaseSeq || t - bn.at > 30e3 || row.state.phase === 'SUMMARY') { row.meta.banner = null; return; }
+    if (budgetLeft(row, t) <= cfg.reserve) return;
+    const r = await chatApi(row, 'sendMessage', { chat_id: row.chatId, text: bn.text, parse_mode: 'HTML' });
+    if (r.ok) {
+      row.meta.banner = null;
+      row.meta.bannerMsg = { id: r.result.message_id, deleteAt: now() + cfg.bannerTtlMs };
+      if (cfg.deferBoard) row.board.holdUntil = now() + cfg.bannerHoldMs;
+    } else if (r.error_code !== 429) {
+      log({ event: 'banner_failed', chatId: row.chatId, code: r.error_code, description: r.description });
+      row.meta.banner = null;
+    }
+  }
+
+  /** Закрепить доску без уведомления. Нужны права админа «закреплять сообщения»: при отказе просим один раз. */
+  async function pinBoard(row) {
+    const b = row.board;
+    const r = await chatApi(row, 'pinChatMessage', { chat_id: row.chatId, message_id: b.msgId, disable_notification: true });
+    if (r.ok) { b.pin = 'ok'; return; }
+    if (r.error_code === 429) return; // повторим
+    b.pin = 'denied';
+    log({ event: 'pin_failed', chatId: row.chatId, code: r.error_code, description: r.description });
+    if (row.chatType !== 'private') {
+      row.outbox = [...(row.outbox || []), ['sendMessage', { chat_id: row.chatId, text: '📌 Чтобы доска сама закреплялась, сделайте меня админом с правом «Закреплять сообщения». Пока обойдёмся без этого, доска доступна по /board.' }]];
     }
   }
 
@@ -429,7 +553,7 @@ export function createBot(deps) {
   /** /board: доска заново внизу чата, старая удаляется. */
   async function resendBoard(row) {
     const oldId = row.board.msgId;
-    Object.assign(row.board, { msgId: null, dirty: true, force: true });
+    Object.assign(row.board, { msgId: null, dirty: true, force: true, pin: row.board.pin === 'denied' ? 'denied' : 'pending' });
     if (oldId) await chatApi(row, 'deleteMessage', { chat_id: row.chatId, message_id: oldId });
     await flushBoard(row);
   }
@@ -444,7 +568,12 @@ export function createBot(deps) {
       const sent = (b.sent || []).filter((x) => now() - x < 60e3);
       const budgetAt = sent.length >= cfg.chatBudget - cfg.reserve ? sent[0] + 60e3 : 0;
       const gapAt = b.force || !b.dirty ? 0 : (b.editedAt || 0) + cfg.editGapMs;
-      ts.push(Math.max(b.retryAt || 0, budgetAt, gapAt));
+      ts.push(Math.max(b.retryAt || 0, budgetAt, gapAt, b.holdUntil || 0));
+    }
+    if (row.meta.banner || (b.msgId && b.pin === 'pending')) ts.push(Math.max(b.retryAt || 0, 0));
+    if (row.meta.bannerMsg) ts.push(row.meta.bannerMsg.deleteAt);
+    for (const e of Object.values(row.meta.eph || {})) {
+      ts.push(Math.max(b.retryAt || 0, e.seq !== row.state.phaseSeq || row.state.phase === 'SUMMARY' ? 0 : e.at + cfg.ephTtlMs));
     }
     return ts.length ? Math.min(...ts) : null;
   }

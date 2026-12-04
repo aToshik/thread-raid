@@ -11,11 +11,10 @@ const { ARCHETYPES, PRESETS, BOSS_INTENTS, MODIFIERS, LIMITS } = content;
 
 /** Таблицы перечислений в порядке WIDGET_ENUMS движка. */
 function enums() {
-  const presetKeys = Object.keys(PRESETS);
   return {
     A: Object.values(ARCHETYPES).map((a) => [a.code, a.emoji, a.label]),
     P: Object.values(PRESETS).map((p) => [p.code, p.emoji, p.label, p.hint]),
-    I: Object.values(BOSS_INTENTS).map((i) => [i.label, i.hint, presetKeys.indexOf(i.counter)]),
+    I: Object.values(BOSS_INTENTS).map((i) => [i.label, i.omen]),
     M: Object.values(MODIFIERS).map((m) => [m.label, m.desc, m.icon]),
     R: LIMITS.rooms,
     B: LIMITS.bossRounds,
@@ -51,7 +50,7 @@ o.push('<h1>'+(cd.p===1?'🚪 ':cd.p===2?'💀 ':'')+h(pd.t||'ThreadRaid')+'</h1
 if(pd.x&&cd.p>0&&cd.p<3)o.push('<p class="c x">'+h(pd.x)+'</p>');
 if(cd.m>0&&cd.p>0&&cd.p<3)o.push('<p class="md">'+E.M[cd.m][2]+' <b>'+h(E.M[cd.m][0])+'</b>: '+h(E.M[cd.m][1])+'</p>');
 if(cd.b){o.push('<div class="r"><span class="n w">💀 '+h(pd.bn||'Босс')+(cd.b[3]?' 🔥':'')+'</span>'+bar(cd.b[0],cd.b[1],'boss')+'<span>'+cd.b[0]+'</span></div>');
-if(cd.p===2&&cd.b[2]>=0){var it=E.I[cd.b[2]];o.push('<p class="md">⚠️ Готовит <b>«'+h(it[0])+'»</b>: '+h(it[1])+'. Лучший ответ: <b>'+E.P[it[2]][1]+' '+h(E.P[it[2]][2])+'</b></p>')}}
+if(cd.p===2&&cd.b[2]>=0){var it=E.I[cd.b[2]];o.push('<p class="md">⚠️ Готовит <b>«'+h(it[0])+'»</b>: '+'<i>'+h(it[1])+'</i></p>')}}
 if(!H.length)o.push('<p class="s">Отряд пуст. Выбери класс, чтобы вступить.</p>');
 H.forEach(function(x,i){var a=E.A[x[0]],p=E.P[x[1]];o.push('<div class="r'+(i===me?' me':'')+'"><span class="n">'+a[1]+' '+h((pd.n||[])[i]||a[2])+'</span>'+bar(x[2],x[3])+'<span>'+x[2]+' '+p[1]+(cd.p===1||cd.p===2?(x[4]?' ✅':' ⌛'):'')+'</span></div>')});
 var g=[],q=[];

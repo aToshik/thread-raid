@@ -1,12 +1,13 @@
 // Единый протокол кнопок: одна строка ≤64 байт и для callback_data (rich/обычное сообщение),
 // и для TelegramWidget.request(data) (HTML-виджет). Пользователя берём из `from`, его ставит Telegram.
 //   t1|<short>|<phaseSeq>|<cmd><arg>     пример: t1|0k3a|7|VA
-import { ARCHETYPES, PRESETS } from './content.js';
+import { ARCHETYPES, PRESETS, TARGETS } from './content.js';
 
 export const PROTOCOL = 't1';
 export const MAX_BYTES = 64;
 
 const ARCH_BY_CODE = Object.fromEntries(Object.entries(ARCHETYPES).map(([k, v]) => [v.code, k]));
+const TARGET_BY_CODE = Object.fromEntries(Object.entries(TARGETS).map(([k, v]) => [v.code, k]));
 const PRESET_BY_CODE = Object.fromEntries(Object.entries(PRESETS).map(([k, v]) => [v.code, k]));
 
 /** Команды: action — тип для reduce, ui — действие интерфейса, которое бот обрабатывает сам. */
@@ -18,8 +19,11 @@ const COMMANDS = {
   P: { action: 'PRESET', arg: (c) => ({ preset: PRESET_BY_CODE[c] }) },
   V: { action: 'VOTE', arg: (c) => ({ choice: c === 'A' || c === 'B' ? c : undefined }) },
   R: { action: 'READY' },
+  K: { action: 'SKILL', arg: (c) => ({ slot: c === '0' || c === '1' || c === '2' ? c : undefined }) },
+  G: { action: 'TARGET', arg: (c) => ({ target: TARGET_BY_CODE[c] }) },
   M: { ui: 'MENU' }, // открыть личное эфемерное меню (класс, пресет)
   T: { ui: 'TOP' }, // эфемерно «Отряд и топ»
+  C: { ui: 'CLOSE' }, // закрыть личное эфемерное меню
 };
 
 /** Длина строки в байтах UTF-8 без TextEncoder (его может не быть в рантайме). */
