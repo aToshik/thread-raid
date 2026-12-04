@@ -50,6 +50,8 @@ const SCHEMA_VERSION = 1;
 const MODES = {
   FAST: { lobbyMs: 5 * 60e3, roomMs: 3 * 60e3, bossMs: 3 * 60e3 },
   DAILY: { lobbyMs: 2 * 3600e3, roomMs: 2 * 3600e3, bossMs: 2 * 3600e3 },
+  /** «Вылазка дня»: короткая сессия на 5–10 минут, 2 комнаты и мини-босс. Лобби долгое: друзья подтягиваются в течение дня. */
+  SORTIE: { lobbyMs: 2 * 3600e3, roomMs: 4 * 60e3, bossMs: 4 * 60e3, rooms: 2, bossRounds: 2, bossHpMult: 0.65 },
 };
 
 const LIMITS = {
@@ -488,7 +490,7 @@ function shortId(seed) {
  * Новый рейд в лобби.
  * @param {{matchId:string, chatId?:string|number, leaderId:string|number, mode?:'FAST'|'DAILY', seed?:string|number, now:number}} o
  */
-function createMatch({ matchId, chatId = null, leaderId, mode = 'FAST', seed, now }) {
+function createMatch({ matchId, chatId = null, leaderId, mode = 'FAST', seed, now, daily = null, hpBonusPct = 0 }) {
   if (!MODES[mode]) throw new Error(`unknown mode ${mode}`);
   if (typeof now !== 'number') throw new Error('now (ms) is required');
   const seedNum = seedFrom(seed ?? matchId);
@@ -499,6 +501,11 @@ function createMatch({ matchId, chatId = null, leaderId, mode = 'FAST', seed, no
     short: shortId(seedNum),
     chatId: chatId == null ? null : String(chatId),
     mode,
+    rooms: MODES[mode].rooms ?? LIMITS.rooms,
+    bossRounds: MODES[mode].bossRounds ?? LIMITS.bossRounds,
+    bossHpMult: MODES[mode].bossHpMult ?? 1,
+    hpBonusPct: Math.max(0, Math.min(0.2, Number(hpBonusPct) || 0)),
+    daily: daily ? { day: String(daily.day), no: Number(daily.no) || 0 } : null,
     seed: seedNum,
     rng: seedNum,
     version: 0,
@@ -552,12 +559,13 @@ function reduce(state, action, now) {
       if (s.phase === 'BOSS') return fail('WRONG_PHASE');
       if (me) {
         if (s.phase !== 'LOBBY') return fail('WRONG_PHASE'); // класс меняем только в лобби
-        Object.assign(me, newPlayer(uid, action.name ?? me.name, action.arch));
+        Object.assign(me, newPlayer(uid, action.name ?? me.name, action.arch, s.hpBonusPct));
         events.push({ type: 'PLAYER_CHANGED_CLASS', userId: uid, arch: action.arch });
         return ok();
       }
       if (s.players.length >= LIMITS.maxPlayers) return fail('FULL');
-      s.players.push(newPlayer(uid, action.name, action.arch));
+      s.players.push(newPlayer(uid, action.name, action.arch, s.hpBonusPct));
+      if (!findPlayer(s, s.leaderId)) s.leaderId = uid; // вылазку дня открывает бот без лидера: им становится первый вступивший
       events.push({ type: 'PLAYER_JOINED', userId: uid, arch: action.arch, phase: s.phase });
       return ok();
     }
@@ -664,11 +672,12 @@ const nextDeadline = (state) => (isTerminal(state) ? null : state.deadline);
 
 // ---------------------------------------------------------------- фазы
 
-function newPlayer(id, name, arch) {
+function newPlayer(id, name, arch, hpBonusPct = 0) {
   const a = ARCHETYPES[arch];
+  const hp = Math.round(a.hp * (1 + (hpBonusPct || 0)));
   return {
     id, name: cleanName(name, id), arch, preset: DEFAULT_PRESET[arch],
-    hp: a.hp, maxHp: a.hp, acted: false, vote: null, skill: null, skillCd: 0, target: 'BOSS',
+    hp, maxHp: hp, acted: false, vote: null, skill: null, skillCd: 0, target: 'BOSS',
     stats: { dmg: 0, bossDmg: 0, healed: 0, taken: 0, downs: 0 },
   };
 }
@@ -698,7 +707,7 @@ function openBoss(s, round, now, events) {
   const rng = makeRng(s);
   const n = s.players.length;
   if (!s.boss) {
-    const maxHp = Math.round(BOSS.hpByParty[Math.min(n, BOSS.hpByParty.length - 1)] * (1 + s.buffs.bossHpPct));
+    const maxHp = Math.round(BOSS.hpByParty[Math.min(n, BOSS.hpByParty.length - 1)] * (1 + s.buffs.bossHpPct) * (s.bossHpMult ?? 1));
     s.boss = { name: BOSS.name, hp: maxHp, maxHp, atk: BOSS.atkBase + BOSS.atkPerPlayer * n, def: BOSS.def, enraged: false, intent: null, adds: 0 };
   }
   const intents = Object.keys(BOSS_INTENTS).filter((i) => i !== s.boss.intent);
@@ -756,7 +765,7 @@ function applyFight(s, result, isBoss) {
     if (st.downed) p.stats.downs++;
     fighters.push({
       user_id: p.id, archetype: p.arch, preset: p.preset, hp_before: hpBefore, hp_after: p.hp, max_hp: p.maxHp,
-      dmg_dealt: st.dmg, healed: st.healed, downed: st.downed || (hpBefore <= 0), countered: st.countered, sat_out: !h,
+      acted: !!p.acted, dmg_dealt: st.dmg, healed: st.healed, downed: st.downed || (hpBefore <= 0), countered: st.countered, sat_out: !h,
       skill: st.skill ?? null, target: isBoss ? (st.target ?? null) : null,
     });
   }
@@ -799,7 +808,7 @@ function resolveRoom(s, now, events, byDeadline) {
     p.hp = Math.min(p.maxHp, p.hp + Math.round(p.maxHp * ROOM_RULES.restHealPct));
   }
   record(s, report, res.log, events, 'ROOM_RESOLVED');
-  if (k < LIMITS.rooms) openRoom(s, k + 1, now, events);
+  if (k < (s.rooms ?? LIMITS.rooms)) openRoom(s, k + 1, now, events);
   else {
     for (const p of s.players) p.hp = Math.min(p.maxHp, p.hp + Math.round(p.maxHp * ROOM_RULES.preBossHealPct));
     openBoss(s, 1, now, events);
@@ -836,7 +845,7 @@ function resolveBoss(s, now, events, byDeadline) {
   };
   record(s, report, res.log, events, 'BOSS_ROUND_RESOLVED');
   if (killed) finish(s, 'VICTORY', now, events);
-  else if (r >= LIMITS.bossRounds) finish(s, 'DEFEAT', now, events);
+  else if (r >= (s.bossRounds ?? LIMITS.bossRounds)) finish(s, 'DEFEAT', now, events);
   else openBoss(s, r + 1, now, events);
 }
 
@@ -939,8 +948,8 @@ const pct = (a, b) => (b > 0 ? Math.max(0, Math.min(100, Math.round((a / b) * 10
 function badgeFor(s) {
   switch (s.phase) {
     case 'LOBBY': return 'Сбор отряда';
-    case 'ROOM': return `Комната ${s.step}/${LIMITS.rooms}`;
-    case 'BOSS': return `Босс · раунд ${s.step}/${LIMITS.bossRounds}`;
+    case 'ROOM': return `Комната ${s.step}/${s.rooms ?? LIMITS.rooms}`;
+    case 'BOSS': return `Босс · раунд ${s.step}/${s.bossRounds ?? LIMITS.bossRounds}`;
     default: return s.outcome === 'VICTORY' ? 'Победа' : s.outcome === 'DEFEAT' ? 'Поражение' : 'Рейд отменён';
   }
 }
@@ -997,8 +1006,9 @@ function buildBoardViewModel(s) {
   const active = s.phase === 'ROOM' || s.phase === 'BOSS';
   const vm = {
     matchId: s.matchId, short: s.short, version: s.version, phaseSeq: s.phaseSeq,
-    phase: s.phase, step: s.step, outcome: s.outcome,
-    header: { title: s.phase === 'SUMMARY' ? 'Хроника рейда' : showScene ? sc.title : 'ThreadRaid', badge: badgeFor(s) },
+    phase: s.phase, step: s.step, outcome: s.outcome, mode: s.mode, daily: s.daily ?? null,
+    limits: { rooms: s.rooms ?? LIMITS.rooms, bossRounds: s.bossRounds ?? LIMITS.bossRounds },
+    header: { title: s.phase === 'SUMMARY' ? (s.daily ? `Вылазка дня №${s.daily.no}` : 'Хроника рейда') : showScene ? sc.title : (s.daily ? `Вылазка дня №${s.daily.no}` : 'ThreadRaid'), badge: badgeFor(s) },
     deadline: s.phase === 'SUMMARY' ? null : { at: s.deadline, soft: s.phase !== 'LOBBY' },
     progress: active
       ? { acted: s.players.filter((p) => p.acted).length, total: s.players.length, waitingFor: s.players.filter((p) => !p.acted).map((p) => p.name) }

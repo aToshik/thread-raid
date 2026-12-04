@@ -10,23 +10,24 @@ const esc = (t) => String(t ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').
 const p = (html) => `<p>${html}</p>`;
 
 function heading(vm) {
-  if (vm.phase === 'LOBBY') return '⚔️ Сбор отряда';
+  if (vm.phase === 'LOBBY') return vm.daily ? `📅 Вылазка дня №${vm.daily.no}` : '⚔️ Сбор отряда';
   if (vm.phase === 'ROOM') return `🚪 ${esc(vm.scene?.title ?? 'Комната')}`;
   if (vm.phase === 'BOSS') return `💀 ${esc(vm.scene?.title ?? vm.boss?.name ?? 'Босс')}`;
   const o = vm.summary?.outcome;
+  if (vm.daily) return `${o === 'VICTORY' ? '🏆' : o === 'DEFEAT' ? '🪦' : '📅'} Вылазка дня №${vm.daily.no}`;
   return o === 'VICTORY' ? `🏆 ${esc(vm.boss?.name ?? 'Босс')} повержен` : o === 'DEFEAT' ? `🪦 ${esc(vm.boss?.name ?? 'Босс')} устоял` : 'Рейд отменён';
 }
 
 function systemLine(vm, opts) {
   const bits = [];
   if (vm.phase === 'LOBBY') bits.push(`Мест ${vm.slots.used}/${vm.slots.max}`);
-  else if (vm.phase === 'ROOM') bits.push(`Комната ${vm.step} из ${content.LIMITS.rooms}`);
-  else if (vm.phase === 'BOSS') bits.push(`Босс, раунд ${vm.step} из ${content.LIMITS.bossRounds}`);
+  else if (vm.phase === 'ROOM') bits.push(`Комната ${vm.step} из ${vm.limits?.rooms ?? content.LIMITS.rooms}`);
+  else if (vm.phase === 'BOSS') bits.push(`Босс, раунд ${vm.step} из ${vm.limits?.bossRounds ?? content.LIMITS.bossRounds}`);
   else bits.push('Рейд окончен');
   if (vm.deadline) bits.push(`⏳ ${formatDeadline(vm.deadline.at, opts.tzOffsetMin)}${vm.deadline.soft ? ' или когда сходят все' : ''}`);
   if (vm.progress?.waitingFor.length) bits.push(`ждём: ${vm.progress.waitingFor.map(esc).join(', ')}`);
   if (vm.phase === 'LOBBY') bits.push('лидер жмёт «Старт»');
-  if (vm.phase === 'SUMMARY') bits.push('новый рейд: /raid');
+  if (vm.phase === 'SUMMARY') bits.push(vm.daily ? 'серия чата: /streak, рейд: /raid' : 'новый рейд: /raid');
   return bits.join(' · ');
 }
 
@@ -63,7 +64,9 @@ export function renderBoardRich(vm, opts = {}) {
     if (vm.scene.modifier.id !== 'MOD_NONE') out.push(p(`${vm.scene.modifier.icon ?? '🌀'} <b>${esc(vm.scene.modifier.label)}</b>: ${esc(vm.scene.modifier.desc)}`));
   }
   if (vm.phase === 'LOBBY') {
-    out.push(p('Кооперативный рейд на Короля-лича: три комнаты подземелья и бой с боссом. Выберите класс:'));
+    out.push(p(vm.daily
+      ? `Одна общая вылазка в сутки: у всех чатов те же комнаты и тот же босс. ${vm.limits.rooms} комнаты и мини-босс, минут на 10. Выберите класс:`
+      : 'Кооперативный рейд на Короля-лича: три комнаты подземелья и бой с боссом. Выберите класс:'));
     out.push(`<ul>${Object.values(content.ARCHETYPES).map((a) => `<li>${a.emoji} <b>${esc(a.label)}</b>: ${esc(a.desc)}</li>`).join('')}</ul>`);
   }
   if (vm.boss && vm.phase !== 'LOBBY') {
@@ -88,7 +91,7 @@ export function renderBoardRich(vm, opts = {}) {
   }
   if (vm.summary) {
     const s = vm.summary;
-    if (s.boss_max_hp) out.push(p(`Комнат зачищено: ${s.rooms_won} из ${content.LIMITS.rooms} · раундов с боссом: ${s.boss_rounds}`));
+    if (s.boss_max_hp) out.push(p(`Комнат зачищено: ${s.rooms_won} из ${vm.limits?.rooms ?? content.LIMITS.rooms} · раундов с боссом: ${s.boss_rounds}`));
     if (s.table.length) {
       const rows = s.table.map((r, i) => {
         const m = vm.party.find((x) => x.id === r.user_id);

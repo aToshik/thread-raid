@@ -8,8 +8,8 @@ const pct = (a, b) => (b > 0 ? Math.max(0, Math.min(100, Math.round((a / b) * 10
 function badgeFor(s) {
   switch (s.phase) {
     case 'LOBBY': return 'Сбор отряда';
-    case 'ROOM': return `Комната ${s.step}/${LIMITS.rooms}`;
-    case 'BOSS': return `Босс · раунд ${s.step}/${LIMITS.bossRounds}`;
+    case 'ROOM': return `Комната ${s.step}/${s.rooms ?? LIMITS.rooms}`;
+    case 'BOSS': return `Босс · раунд ${s.step}/${s.bossRounds ?? LIMITS.bossRounds}`;
     default: return s.outcome === 'VICTORY' ? 'Победа' : s.outcome === 'DEFEAT' ? 'Поражение' : 'Рейд отменён';
   }
 }
@@ -66,8 +66,9 @@ export function buildBoardViewModel(s) {
   const active = s.phase === 'ROOM' || s.phase === 'BOSS';
   const vm = {
     matchId: s.matchId, short: s.short, version: s.version, phaseSeq: s.phaseSeq,
-    phase: s.phase, step: s.step, outcome: s.outcome,
-    header: { title: s.phase === 'SUMMARY' ? 'Хроника рейда' : showScene ? sc.title : 'ThreadRaid', badge: badgeFor(s) },
+    phase: s.phase, step: s.step, outcome: s.outcome, mode: s.mode, daily: s.daily ?? null,
+    limits: { rooms: s.rooms ?? LIMITS.rooms, bossRounds: s.bossRounds ?? LIMITS.bossRounds },
+    header: { title: s.phase === 'SUMMARY' ? (s.daily ? `Вылазка дня №${s.daily.no}` : 'Хроника рейда') : showScene ? sc.title : (s.daily ? `Вылазка дня №${s.daily.no}` : 'ThreadRaid'), badge: badgeFor(s) },
     deadline: s.phase === 'SUMMARY' ? null : { at: s.deadline, soft: s.phase !== 'LOBBY' },
     progress: active
       ? { acted: s.players.filter((p) => p.acted).length, total: s.players.length, waitingFor: s.players.filter((p) => !p.acted).map((p) => p.name) }

@@ -11,7 +11,11 @@ import {
   createMatch, reduce, checkDeadlines, buildBoardViewModel, buildPersonalViewModel,
   renderBoardHtml, renderPersonalHtml, buttonToAction, decodeButton, ERRORS, content,
 } from '../../engine/src/index.js';
-import { getGMAction, getEpilogue, renderChronicle, warmupGM } from '../../gm/index.js';
+import { getGMAction, getEpilogue, renderChronicle, warmupGM, getBait } from '../../gm/index.js';
+import {
+  newDaily, isValidTz, dayKey, dayNumber, daySeed, nextMidnight, currentStreak, applyResult,
+  shouldStart, raidBonus, buildCard, DEFAULT_TZ, BONUS_HP_PCT,
+} from './daily.js';
 import { renderBoardRich } from './render-rich.js';
 import { buildWidgetHtml, buildWidgetPublicData, buildWidgetChatData, WIDGET_SIZE } from '../widget/widget.js';
 
@@ -46,8 +50,8 @@ export function phaseBanner(s) {
   else if (lr?.phase === 'BOSS') prev = `💥 Раунд ${lr.step}: босс ${lr.boss.hp_before} → ${lr.boss.hp_after} HP`;
   else if (s.phase === 'BOSS') prev = '✅ Комнаты позади';
   const next = s.phase === 'ROOM'
-    ? `🚪 Комната ${s.step} из ${content.LIMITS.rooms}`
-    : `💀 Босс · раунд ${s.step} из ${content.LIMITS.bossRounds}`;
+    ? `🚪 Комната ${s.step} из ${s.rooms ?? content.LIMITS.rooms}`
+    : `💀 Босс · раунд ${s.step} из ${s.bossRounds ?? content.LIMITS.bossRounds}`;
   const title = s.scene?.title ? `\n«${escHtml(s.scene.title)}»` : '';
   return `${prev}\n\n<b>${next}</b>${title}\n👇 Новая карточка закреплена выше`;
 }
@@ -79,6 +83,8 @@ const HELP = [
   '',
   '/raid — собрать отряд (фазы по 3 минуты)',
   '/raid daily — медленный рейд, фазы по 2 часа',
+  '/daily — вылазка дня: одна на чат в сутки, общий сид, карточка результата и серия',
+  '/streak — серия и рекорд чата',
   '/board — прислать доску заново',
   '/cancel — отменить рейд (только лидер)',
   '',
@@ -110,6 +116,19 @@ export function createBot(deps) {
     } catch (e) {
       log({ event: 'handler_error', error: String(e?.stack || e) });
     }
+    // Новый день стартует лениво: первое живое сообщение в чате после полуночи запускает вылазку
+    try {
+      const m = u.message;
+      if (m && m.from && !m.from.is_bot && m.chat) {
+        const row = await store.get(m.chat.id);
+        if (row?.daily?.enabled) {
+          row.daily.lastLeader = String(m.from.id);
+          if (!shouldStart(row, now())) await save(row); else await maybeStartDaily(row, m.from.id);
+        }
+      }
+    } catch (e) {
+      log({ event: 'daily_error', error: String(e?.stack || e) });
+    }
     await sweep();
   }
 
@@ -125,6 +144,7 @@ export function createBot(deps) {
         await flushBoard(row);
         await cleanup(row);
         await save(row);
+        if (shouldStart(row, t)) await maybeStartDaily(row);
       } catch (e) { log({ event: 'sweep_row_error', chatId: row.chatId, error: String(e?.stack || e) }); }
     }
   }
@@ -143,6 +163,8 @@ export function createBot(deps) {
           ? `${HELP}\n\nДобавь меня в группу с друзьями и напиши там /raid. Можно и тут, в одиночку.`
           : HELP);
       case 'raid': return cmdRaid(m, (arg || '').toLowerCase() === 'daily' ? 'DAILY' : 'FAST');
+      case 'daily': case 'sortie': return cmdDaily(m, m.text.trim().split(/\s+/).slice(1));
+      case 'streak': return cmdStreak(m);
       case 'board': {
         const row = await store.get(chatId);
         if (!row) return say(chatId, 'Рейда ещё не было. Начни: /raid');
@@ -160,6 +182,31 @@ export function createBot(deps) {
     }
   }
 
+  function emptyBoard() {
+    // режим доски выбираем заново на каждый рейд: так виджет включится сам, когда Telegram его разрешит
+    return { mode: null, msgId: null, dirty: true, force: true, hash: null, editedAt: 0, retryAt: 0, failed: [], sent: [], pin: 'pending', holdUntil: 0 };
+  }
+
+  /** Новая строка чата с матчем. daily (серия, часовой пояс) переходит от прошлого рейда. */
+  async function newMatchRow(existing, chatId, chatType, leaderId, matchOpts) {
+    const t = now();
+    if (existing?.board.pin === 'ok' && existing.board.msgId) {
+      await api('unpinChatMessage', { chat_id: chatId, message_id: existing.board.msgId }); // старая итоговая доска
+    }
+    const state = createMatch({ matchId: `${chatId}:${t}`, chatId, leaderId: String(leaderId), now: t, ...matchOpts });
+    const row = {
+      chatId: String(chatId), chatType, state,
+      meta: { voters: [], lastVoters: [], recentTitles: [], recentSceneIds: [], gm: [], eph: {}, banner: null, bannerMsg: null, baitSeq: 0, baitedLow: {} },
+      board: emptyBoard(),
+      outbox: [],
+      wakeAt: null,
+    };
+    if (existing?.daily) row.daily = existing.daily;
+    log({ event: 'match_created', chatId: String(chatId), mode: state.mode, short: state.short });
+    if (!gmOpts.disabled) warmupGM(gmOpts).catch(() => {});
+    return row;
+  }
+
   async function cmdRaid(m, mode) {
     const chatId = m.chat.id;
     const existing = await store.get(chatId);
@@ -167,23 +214,83 @@ export function createBot(deps) {
       await resendBoard(existing);
       return save(existing);
     }
-    const t = now();
-    if (existing?.board.pin === 'ok' && existing.board.msgId) {
-      await api('unpinChatMessage', { chat_id: chatId, message_id: existing.board.msgId }); // старая итоговая доска
-    }
-    const state = createMatch({ matchId: `${chatId}:${t}`, chatId, leaderId: String(m.from.id), mode, now: t });
-    const row = {
-      chatId: String(chatId), chatType: m.chat.type, state,
-      meta: { voters: [], lastVoters: [], recentTitles: [], recentSceneIds: [], gm: [], eph: {}, banner: null, bannerMsg: null },
-      // режим доски выбираем заново на каждый рейд: так виджет включится сам, когда Telegram его разрешит
-      board: { mode: null, msgId: null, dirty: true, force: true, hash: null, editedAt: 0, retryAt: 0, failed: [], sent: [], pin: 'pending', holdUntil: 0 },
-      outbox: [],
-      wakeAt: null,
-    };
-    log({ event: 'match_created', chatId: String(chatId), mode, short: state.short });
-    if (!gmOpts.disabled) warmupGM(gmOpts).catch(() => {});
+    const bonus = existing ? raidBonus(existing, now()) : 0;
+    const row = await newMatchRow(existing, chatId, m.chat.type, m.from.id, { mode, hpBonusPct: bonus });
+    if (bonus) row.outbox.push(['sendMessage', { chat_id: row.chatId, text: `🔥 Бонус вылазки дня: отряд сегодня стартует с +${Math.round(BONUS_HP_PCT * 100)}% HP` }]);
     await flushBoard(row);
     await save(row);
+  }
+
+  // ------------------------------------------------------------ вылазка дня
+
+  /** Запустить вылазку дня в чате. Сид один на все чаты в этот день. */
+  async function startSortie(existing, chatId, chatType, leaderId) {
+    const base = existing ?? { daily: newDaily() };
+    const d = { ...(base.daily ?? newDaily()) };
+    const t = now();
+    const day = dayKey(t, d.tz);
+    d.lastDay = day;
+    const row = await newMatchRow({ ...(existing ?? {}), board: existing?.board ?? emptyBoard(), daily: d }, chatId, chatType, leaderId ?? 0, {
+      mode: 'SORTIE', seed: daySeed(day), daily: { day, no: dayNumber(day) },
+    });
+    row.daily = d;
+    log({ event: 'sortie_started', chatId: String(chatId), day });
+    await flushBoard(row);
+    await save(row);
+    return row;
+  }
+
+  async function cmdDaily(m, args) {
+    const chatId = m.chat.id;
+    const existing = await store.get(chatId);
+    const sub = (args[0] || '').toLowerCase();
+    const daily = existing?.daily ?? newDaily();
+    const hold = async (patch) => {
+      const d = { ...daily, ...patch };
+      if (existing) { existing.daily = d; await save(existing); } else {
+        // чат ещё не играл: заводим «пустую» строку-хранилище серии на завершённом матче
+        const state = createMatch({ matchId: `${chatId}:${now()}`, chatId, leaderId: String(m.from.id), mode: 'FAST', now: now() });
+        const r = reduce(state, { type: 'CANCEL', userId: String(m.from.id) }, now());
+        const row = { chatId: String(chatId), chatType: m.chat.type, state: r.state, meta: { voters: [], lastVoters: [], recentTitles: [], recentSceneIds: [], gm: [], eph: {}, banner: null, bannerMsg: null, baitSeq: 0, baitedLow: {} }, board: { ...emptyBoard(), dirty: false, force: false, pin: 'denied' }, outbox: [], daily: d, wakeAt: null };
+        await save(row);
+      }
+    };
+    if (sub === 'off') { await hold({ enabled: false }); return say(chatId, 'Вылазка дня выключена. Включить снова: /daily on'); }
+    if (sub === 'tz') {
+      const tz = args[1];
+      if (!tz || !isValidTz(tz)) return say(chatId, `Часовой пояс чата: ${daily.tz}. Сменить: /daily tz Europe/Berlin (названия из базы IANA)`);
+      await hold({ tz });
+      return say(chatId, `Часовой пояс чата: ${tz}. Новый день начинается в полночь по нему.`);
+    }
+    if (sub === 'on' || !sub) {
+      const wasOff = !daily.enabled;
+      if (wasOff || !existing?.daily) await hold({ enabled: true });
+      const row = await store.get(chatId);
+      if (row && row.state.phase !== 'SUMMARY') {
+        if (row.state.daily) { await resendBoard(row); await save(row); return null; }
+        return say(chatId, 'Сейчас идёт обычный рейд. Вылазка дня подождёт, пока он закончится.');
+      }
+      const day = dayKey(now(), row?.daily?.tz ?? daily.tz);
+      if (row?.daily?.lastDay === day) {
+        return say(chatId, `Сегодняшняя вылазка уже была. Серия чата: ${currentStreak(row.daily, day)}. Следующая начнётся после полуночи (${row.daily.tz}).`);
+      }
+      return startSortie(row, chatId, m.chat.type, m.from.id);
+    }
+    return say(chatId, 'Вылазка дня: /daily, /daily off, /daily on, /daily tz <пояс>');
+  }
+
+  async function cmdStreak(m) {
+    const row = await store.get(m.chat.id);
+    const d = row?.daily;
+    if (!d) return say(m.chat.id, 'Серии пока нет. Начни вылазку дня: /daily');
+    const day = dayKey(now(), d.tz);
+    return say(m.chat.id, `🔥 Серия чата: ${currentStreak(d, day)} · рекорд ${d.best} · побед ${d.wins} из ${d.plays}${d.enabled ? '' : '\nВылазка выключена: /daily on'}`);
+  }
+
+  /** Ленивый старт нового дня: на первом апдейте после полуночи и из sweep. */
+  async function maybeStartDaily(row, leaderId) {
+    if (!row || !shouldStart(row, now())) return null;
+    return startSortie(row, row.chatId, row.chatType, leaderId ?? row.daily?.lastLeader ?? 0);
   }
 
   // ------------------------------------------------------------ кнопки
@@ -358,9 +465,59 @@ export function createBot(deps) {
       if (text) row.meta.banner = { text, at: now(), seq: row.state.phaseSeq };
       log({ event: 'phase', chatId: row.chatId, phase: row.state.phase, step: row.state.step, by: events.some((e) => e.type === 'DEADLINE') ? 'deadline' : 'players' });
     }
-    if (events.some((e) => e.type === 'MATCH_ENDED')) await queueChronicle(row);
+    if (events.some((e) => e.type === 'MATCH_ENDED')) {
+      await queueChronicle(row);
+      if (newState.daily && row.daily) finishSortie(row);
+    } else {
+      await queueBait(row, old, events);
+    }
     if (inline) await flushBoard(row);
     await save(row);
+  }
+
+  /** Итог вылазки дня: серия чата и карточка результата (обычный текст, её можно переслать). */
+  function finishSortie(row) {
+    const s = row.state;
+    if (s.outcome === 'CANCELLED') return;
+    const { daily, grew } = applyResult(row.daily, s.outcome, s.daily.day);
+    row.daily = daily;
+    log({ event: 'sortie_finished', chatId: row.chatId, outcome: s.outcome, streak: daily.streak, grew });
+    row.outbox = [...(row.outbox || []), ['sendMessage', { chat_id: row.chatId, text: buildCard(s, daily, s.daily.day) }]];
+  }
+
+  const mentionHtml = (uid, name) => `<a href="tg://user?id=${uid}">${escHtml(name)}</a>`;
+
+  /**
+   * Подколы AI GM: максимум одно сообщение за фазу. Сначала те, кто пропустил фазу (она закрылась по таймеру),
+   * затем, один раз за рейд на игрока, те, кто на последнем издыхании. Идёт через outbox и общий бюджет чата.
+   */
+  async function queueBait(row, old, events) {
+    const s = row.state;
+    if (s.phaseSeq === old.phaseSeq || (s.phase !== 'ROOM' && s.phase !== 'BOSS')) return;
+    if (row.meta.baitSeq === s.phaseSeq) return;
+    const names = Object.fromEntries(s.players.map((p) => [p.id, p.name]));
+    const fighters = s.lastResult?.report?.fighters ?? [];
+    const row2t = (p, extra) => ({ user_id: p.id, archetype: p.arch, preset: p.preset, hp: p.hp, max_hp: p.maxHp, ...extra });
+    let kind = null; let targets = [];
+    if (events.some((e) => e.type === 'DEADLINE')) {
+      const afkIds = new Set(fighters.filter((f) => f.acted === false && !f.sat_out).map((f) => f.user_id));
+      targets = s.players.filter((p) => afkIds.has(p.id)).map((p) => row2t(p, { afk: true }));
+      if (targets.length) kind = 'AFK';
+    }
+    if (!kind) {
+      const seen = (row.meta.baitedLow ??= {});
+      targets = s.players.filter((p) => p.hp > 0 && p.hp / p.maxHp <= 0.25 && !seen[p.id]).slice(0, 1).map((p) => row2t(p, { low_hp: true }));
+      if (targets.length) { kind = 'LOW_HP'; seen[targets[0].user_id] = true; }
+    }
+    if (!kind) return;
+    row.meta.baitSeq = s.phaseSeq;
+    let bait = null;
+    try {
+      bait = await getBait({ kind, targets, names, match_id: s.matchId, phaseSeq: s.phaseSeq, phase: s.phase }, gmOpts, mentionHtml);
+    } catch (e) { log({ event: 'bait_error', error: String(e) }); }
+    if (!bait) return;
+    log({ event: 'bait', chatId: row.chatId, kind, source: bait.source });
+    row.outbox = [...(row.outbox || []), ['sendMessage', { chat_id: row.chatId, text: `🎭 ${bait.html}`, parse_mode: 'HTML' }]];
   }
 
   function trackMeta(row, events) {
@@ -378,7 +535,10 @@ export function createBot(deps) {
     const names = Object.fromEntries(s.players.map((p) => [p.id, p.name]));
     const ctx = {
       next: s.phase === 'BOSS' ? { phase: 'BOSS', step: s.step, intent: s.boss?.intent } : { phase: 'ROOM', step: s.step },
-      party: s.players.map((p) => ({ user_id: p.id, archetype: p.arch, preset: p.preset, hp: p.hp, max_hp: p.maxHp })),
+      party: s.players.map((p) => ({
+        user_id: p.id, archetype: p.arch, preset: p.preset, hp: p.hp, max_hp: p.maxHp,
+        afk: report?.fighters?.some((f) => f.user_id === p.id && f.acted === false && !f.sat_out) || undefined,
+      })),
       names,
       voters: report?.phase === 'ROOM' ? row.meta.lastVoters : undefined,
       match_id: s.matchId,
@@ -570,6 +730,10 @@ export function createBot(deps) {
       const gapAt = b.force || !b.dirty ? 0 : (b.editedAt || 0) + cfg.editGapMs;
       ts.push(Math.max(b.retryAt || 0, budgetAt, gapAt, b.holdUntil || 0));
     }
+    if (row.daily?.enabled && row.state.phase === 'SUMMARY') {
+      // Mac: sweep по интервалу сам запустит новый день; Serverless: хватит и первого апдейта в чате
+      ts.push(shouldStart(row, now()) ? now() : nextMidnight(now(), row.daily.tz));
+    }
     if (row.meta.banner || (b.msgId && b.pin === 'pending')) ts.push(Math.max(b.retryAt || 0, 0));
     if (row.meta.bannerMsg) ts.push(row.meta.bannerMsg.deleteAt);
     for (const e of Object.values(row.meta.eph || {})) {
@@ -592,6 +756,8 @@ export function createBot(deps) {
 
 export const COMMANDS = [
   { command: 'raid', description: 'Собрать отряд и начать рейд' },
+  { command: 'daily', description: 'Вылазка дня: общий сид, карточка и серия' },
+  { command: 'streak', description: 'Серия вылазок чата' },
   { command: 'board', description: 'Прислать доску рейда заново' },
   { command: 'cancel', description: 'Отменить рейд (лидер)' },
   { command: 'help', description: 'Как играть' },
