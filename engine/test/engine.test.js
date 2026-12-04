@@ -1,0 +1,348 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  createMatch, reduce, checkDeadlines, nextDeadline, buildBoardViewModel, buildPersonalViewModel,
+  toWidgetData, renderBoardHtml, buttonToAction, utf8Bytes, encodeButton, decodeButton, MAX_BYTES, content,
+} from '../src/index.js';
+
+const T0 = Date.UTC(2026, 11, 4, 12, 0);
+const MIN = 60e3;
+const users = ['101', '102', '103', '104'];
+const archs = ['GUARD', 'SPARK', 'BLADE', 'BLADE'];
+
+function deepFreeze(o) {
+  if (o && typeof o === 'object' && !Object.isFrozen(o)) { Object.freeze(o); for (const v of Object.values(o)) deepFreeze(v); }
+  return o;
+}
+/** reduce, который падает на ошибке и проверяет чистоту функции */
+function act(s, action, now = T0) {
+  const before = JSON.stringify(s);
+  const r = reduce(deepFreeze(s), action, now);
+  assert.equal(JSON.stringify(s), before, 'reduce must not mutate input');
+  assert.equal(r.error, null, `unexpected error ${r.error?.code} for ${action.type}`);
+  checkInvariants(r.state);
+  return r;
+}
+function checkInvariants(s) {
+  assert.ok(content.LIMITS.maxPlayers >= s.players.length);
+  for (const p of s.players) {
+    assert.ok(Number.isInteger(p.hp) && p.hp >= 0 && p.hp <= p.maxHp, `hp out of range: ${p.hp}/${p.maxHp}`);
+    assert.ok(content.PRESETS[p.preset] && content.ARCHETYPES[p.arch]);
+  }
+  if (s.boss) assert.ok(s.boss.hp >= 0 && s.boss.hp <= s.boss.maxHp);
+  if (s.phase === 'ROOM') assert.ok(s.step >= 1 && s.step <= content.LIMITS.rooms);
+  if (s.phase === 'BOSS') assert.ok(s.step >= 1 && s.step <= content.LIMITS.bossRounds);
+  assert.equal(s.phase === 'SUMMARY', s.outcome !== null);
+}
+function lobby(n = 3, seed = 'seed-1') {
+  let s = createMatch({ matchId: 'm1', chatId: -1001, leaderId: users[0], seed, now: T0 });
+  for (let i = 0; i < n; i++) s = act(s, { type: 'JOIN', userId: users[i], name: `P${i}`, arch: archs[i] }).state;
+  return s;
+}
+
+// ------------------------------------------------------------ лобби
+
+test('лобби: вступление, смена класса, выход, передача лидерства, лимит мест', () => {
+  let s = lobby(4);
+  assert.equal(s.players.length, 4);
+  const full = reduce(s, { type: 'JOIN', userId: '999', arch: 'GUARD' }, T0);
+  assert.equal(full.error.code, 'FULL');
+  assert.equal(full.state, s, 'на ошибке state возвращается как есть');
+
+  s = act(s, { type: 'JOIN', userId: '102', arch: 'BLADE' }).state;
+  assert.equal(s.players.find((p) => p.id === '102').arch, 'BLADE');
+  assert.equal(s.players.find((p) => p.id === '102').preset, content.DEFAULT_PRESET.BLADE);
+
+  s = act(s, { type: 'LEAVE', userId: '101' }).state;
+  assert.equal(s.leaderId, '102', 'лидерство переходит первому в отряде');
+  assert.equal(reduce(s, { type: 'START', userId: '103' }, T0).error.code, 'NOT_LEADER');
+});
+
+test('лобби: старт без игроков запрещён, по дедлайну пустое лобби отменяется', () => {
+  const s = createMatch({ matchId: 'empty', leaderId: '1', now: T0 });
+  assert.equal(reduce(s, { type: 'START', userId: '1' }, T0).error.code, 'NOT_ENOUGH');
+  assert.equal(checkDeadlines(s, T0 + 4 * MIN).changed, false);
+  const r = checkDeadlines(s, T0 + 5 * MIN);
+  assert.equal(r.state.phase, 'SUMMARY');
+  assert.equal(r.state.outcome, 'CANCELLED');
+  assert.equal(nextDeadline(r.state), null);
+});
+
+test('лобби: по дедлайну с игроками рейд стартует сам', () => {
+  const r = checkDeadlines(lobby(2), T0 + 5 * MIN);
+  assert.equal(r.state.phase, 'ROOM');
+  assert.equal(r.state.step, 1);
+  assert.ok(r.events.some((e) => e.type === 'PHASE_OPENED' && e.needsGmScene));
+});
+
+// ------------------------------------------------------------ полный цикл
+
+function playFullMatch(seed, { counter = true } = {}) {
+  let s = lobby(3, seed);
+  let now = T0;
+  s = act(s, { type: 'START', userId: '101' }, now).state;
+  const events = [];
+  for (let k = 1; k <= 3; k++) {
+    assert.equal(s.phase, 'ROOM'); assert.equal(s.step, k);
+    now += MIN;
+    s = act(s, { type: 'PRESET', userId: '103', preset: 'FOCUS' }, now).state;
+    assert.equal(s.phase, 'ROOM', 'пресет в комнате не закрывает фазу');
+    for (const u of users.slice(0, 3)) {
+      const r = act(s, { type: 'VOTE', userId: u, choice: 'A', phaseSeq: s.phaseSeq }, now);
+      s = r.state; events.push(...r.events);
+    }
+  }
+  while (s.phase === 'BOSS') {
+    now += MIN;
+    const pre = counter ? content.BOSS_INTENTS[s.boss.intent].counter : 'AGGRO';
+    for (const u of users.slice(0, 3)) {
+      if (s.phase !== 'BOSS') break;
+      const r = act(s, u === '102' ? { type: 'READY', userId: u } : { type: 'PRESET', userId: u, preset: pre }, now);
+      s = r.state; events.push(...r.events);
+    }
+  }
+  return { s, events };
+}
+
+test('полный цикл: LOBBY → 3 комнаты → босс → SUMMARY с досрочным закрытием фаз', () => {
+  const { s, events } = playFullMatch('full-1');
+  assert.equal(s.phase, 'SUMMARY');
+  assert.ok(['VICTORY', 'DEFEAT'].includes(s.outcome));
+  assert.equal(s.history.filter((h) => h.phase === 'ROOM').length, 3);
+  const bossRounds = s.history.filter((h) => h.phase === 'BOSS').length;
+  assert.ok(bossRounds >= 1 && bossRounds <= 3);
+  assert.equal(events.filter((e) => e.type === 'EARLY_CLOSE').length, 3 + bossRounds);
+  assert.ok(events.some((e) => e.type === 'MATCH_ENDED'));
+  assert.equal(s.summary.table.length, 3);
+  assert.ok(s.summary.mvp);
+  if (s.outcome === 'VICTORY') assert.equal(s.boss.hp, 0);
+  // после конца действия отклоняются
+  assert.equal(reduce(s, { type: 'VOTE', userId: '101', choice: 'A' }, T0 + 99 * MIN).error.code, 'FINISHED');
+});
+
+test('полный цикл только по дедлайнам (никто не нажал ни одной кнопки)', () => {
+  let s = act(lobby(2), { type: 'START', userId: '101' }).state;
+  let now = T0;
+  let guard = 0;
+  while (s.phase !== 'SUMMARY') {
+    assert.ok(guard++ < 10, 'матч должен закончиться за конечное число дедлайнов');
+    assert.equal(checkDeadlines(s, s.deadline - 1).changed, false);
+    now = s.deadline;
+    const r = checkDeadlines(s, now);
+    assert.ok(r.changed);
+    checkInvariants(r.state);
+    s = r.state;
+  }
+  const rooms = s.history.filter((h) => h.phase === 'ROOM');
+  assert.equal(rooms.length, 3);
+  assert.ok(rooms.every((r) => r.vote_reason === 'NO_VOTES' && r.by_deadline));
+});
+
+test('детерминизм: одинаковый seed и действия дают одинаковый результат', () => {
+  const a = playFullMatch('same-seed').s;
+  const b = playFullMatch('same-seed').s;
+  assert.deepEqual(a, b);
+  const c = playFullMatch('other-seed').s;
+  assert.notDeepEqual(a.history, c.history);
+});
+
+test('контр-пресет против намерения босса помогает (на 40 сидах)', () => {
+  let withCounter = 0; let without = 0;
+  for (let i = 0; i < 40; i++) {
+    if (playFullMatch(`cmp-${i}`, { counter: true }).s.outcome === 'VICTORY') withCounter++;
+    if (playFullMatch(`cmp-${i}`, { counter: false }).s.outcome === 'VICTORY') without++;
+  }
+  assert.ok(withCounter > without, `counter ${withCounter} vs plain ${without}`);
+});
+
+test('поражение: босс не убит за 3 раунда', () => {
+  let s = act(lobby(1), { type: 'START', userId: '101' }).state;
+  while (s.phase === 'ROOM') s = checkDeadlines(s, s.deadline).state;
+  s = JSON.parse(JSON.stringify(s));
+  s.boss.hp = s.boss.maxHp = 99999;
+  while (s.phase === 'BOSS') s = checkDeadlines(s, s.deadline).state;
+  assert.equal(s.outcome, 'DEFEAT');
+  assert.equal(s.history.filter((h) => h.phase === 'BOSS').length, 3);
+});
+
+test('отмена рейда лидером в любой фазе', () => {
+  let s = act(lobby(2), { type: 'START', userId: '101' }).state;
+  assert.equal(reduce(s, { type: 'CANCEL', userId: '102' }, T0).error.code, 'NOT_LEADER');
+  s = act(s, { type: 'CANCEL', userId: '101' }).state;
+  assert.equal(s.outcome, 'CANCELLED');
+});
+
+// ------------------------------------------------------------ правила фаз
+
+test('ничья в голосовании решается голосом лидера', () => {
+  let s = act(lobby(2), { type: 'START', userId: '101' }).state;
+  s = act(s, { type: 'VOTE', userId: '101', choice: 'B' }).state;
+  const r = act(s, { type: 'VOTE', userId: '102', choice: 'A' });
+  const rep = r.events.find((e) => e.type === 'ROOM_RESOLVED').report;
+  assert.equal(rep.vote_reason, 'LEADER');
+  assert.equal(rep.choice_key, 'B');
+});
+
+test('голос можно поменять до закрытия фазы', () => {
+  let s = act(lobby(3), { type: 'START', userId: '101' }).state;
+  s = act(s, { type: 'VOTE', userId: '101', choice: 'A' }).state;
+  s = act(s, { type: 'VOTE', userId: '101', choice: 'B' }).state;
+  assert.equal(s.players[0].vote, 'B');
+  assert.equal(s.phase, 'ROOM');
+});
+
+test('устаревшая кнопка и клик после дедлайна получают STALE', () => {
+  let s = act(lobby(2), { type: 'START', userId: '101' }).state;
+  const oldSeq = s.phaseSeq;
+  s = act(s, { type: 'VOTE', userId: '101', choice: 'A' }).state;
+  s = act(s, { type: 'VOTE', userId: '102', choice: 'A' }).state;
+  assert.equal(reduce(s, { type: 'VOTE', userId: '101', choice: 'A', phaseSeq: oldSeq }, T0).error.code, 'STALE');
+  // дедлайн прошёл: reduce сам закрывает фазу и возвращает новое состояние вместе с ошибкой
+  const late = reduce(s, { type: 'VOTE', userId: '101', choice: 'A', phaseSeq: s.phaseSeq }, s.deadline + 1);
+  assert.equal(late.error.code, 'STALE');
+  assert.equal(late.state.step, s.step + 1);
+  assert.ok(late.events.some((e) => e.type === 'DEADLINE'));
+});
+
+test('вход посреди рейда: можно в комнатах, нельзя в бою с боссом', () => {
+  let s = act(lobby(2), { type: 'START', userId: '101' }).state;
+  s = act(s, { type: 'JOIN', userId: '103', name: 'Late', arch: 'SPARK' }).state;
+  assert.equal(s.players.length, 3);
+  assert.equal(reduce(s, { type: 'JOIN', userId: '103', arch: 'GUARD' }, T0).error.code, 'WRONG_PHASE');
+  while (s.phase === 'ROOM') s = checkDeadlines(s, s.deadline).state;
+  assert.equal(reduce(s, { type: 'JOIN', userId: '104', arch: 'GUARD' }, T0).error.code, 'WRONG_PHASE');
+});
+
+test('чужие и неверные действия', () => {
+  const s = act(lobby(2), { type: 'START', userId: '101' }).state;
+  assert.equal(reduce(s, { type: 'VOTE', userId: '555', choice: 'A' }, T0).error.code, 'NOT_IN_MATCH');
+  assert.equal(reduce(s, { type: 'VOTE', userId: '101', choice: 'C' }, T0).error.code, 'BAD_ARG');
+  assert.equal(reduce(s, { type: 'READY', userId: '101' }, T0).error.code, 'WRONG_PHASE');
+  assert.equal(reduce(s, { type: 'PRESET', userId: '101', preset: 'YOLO' }, T0).error.code, 'BAD_ARG');
+  assert.equal(reduce(s, { type: 'NUKE' }, T0).error.code, 'BAD_ACTION');
+  assert.equal(reduce(s, null, T0).error.code, 'BAD_ACTION');
+});
+
+// ------------------------------------------------------------ AI GM
+
+test('GM_SCENE: применяется, режет длинные тексты, отклоняет чужие id', () => {
+  let s = act(lobby(2), { type: 'START', userId: '101' }).state;
+  const scene = {
+    scene_id: 'gm_1', title: 'Т'.repeat(60), text: 'Длинный текст '.repeat(30), modifier_id: 'MOD_IRON_WALL',
+    roast: 'Ну что, герои', choices: [{ id: 'SAFE', label: 'Тихо пройти' }, { id: 'LOOT', label: 'Х'.repeat(50) }],
+  };
+  s = act(s, { type: 'GM_SCENE', phaseSeq: s.phaseSeq, scene }).state;
+  assert.equal(s.scene.source, 'gm');
+  assert.equal(s.scene.title.length, 36);
+  assert.ok(s.scene.text.length <= 140);
+  assert.equal(s.scene.modifier, 'MOD_IRON_WALL');
+  assert.deepEqual(s.scene.choices.map((c) => c.id), ['SAFE', 'LOOT']);
+  assert.equal(s.scene.choices[1].label.length, 32);
+
+  const bad = (sc) => reduce(s, { type: 'GM_SCENE', phaseSeq: s.phaseSeq, scene: { ...scene, ...sc } }, T0).error?.code;
+  assert.equal(bad({ modifier_id: 'MOD_GOD_MODE' }), 'BAD_GM');
+  assert.equal(bad({ choices: [{ id: 'SAFE' }, { id: 'SAFE' }] }), 'BAD_GM');
+  assert.equal(bad({ choices: [{ id: 'WIN_NOW' }, { id: 'SAFE' }] }), 'BAD_GM');
+  assert.equal(bad({ title: '' }), 'BAD_GM');
+  assert.equal(reduce(s, { type: 'GM_SCENE', phaseSeq: s.phaseSeq - 1, scene }, T0).error.code, 'STALE');
+});
+
+test('GM_SCENE после первого голоса меняет только тексты, механику нет', () => {
+  let s = act(lobby(2), { type: 'START', userId: '101' }).state;
+  const before = { modifier: s.scene.modifier, ids: s.scene.choices.map((c) => c.id) };
+  s = act(s, { type: 'VOTE', userId: '101', choice: 'A' }).state;
+  const other = Object.keys(content.MODIFIERS).find((m) => m !== before.modifier);
+  s = act(s, { type: 'GM_SCENE', phaseSeq: s.phaseSeq, scene: { title: 'Новая', text: 'Текст', modifier_id: other, choices: [{ id: 'RUSH', label: 'x' }, { id: 'SNEAK', label: 'y' }] } }).state;
+  assert.equal(s.scene.title, 'Новая');
+  assert.equal(s.scene.modifier, before.modifier);
+  assert.deepEqual(s.scene.choices.map((c) => c.id), before.ids);
+});
+
+test('отчёт раунда соответствует контракту с /gm', () => {
+  const { s } = playFullMatch('report');
+  const room = s.history.find((h) => h.phase === 'ROOM');
+  for (const k of ['phase', 'step', 'outcome', 'choice_id', 'modifier_id', 'boss', 'fighters']) assert.ok(k in room, k);
+  for (const f of room.fighters) {
+    for (const k of ['user_id', 'archetype', 'preset', 'hp_before', 'hp_after', 'max_hp', 'dmg_dealt', 'healed', 'downed', 'countered']) assert.ok(k in f, k);
+  }
+  const boss = s.history.find((h) => h.phase === 'BOSS');
+  for (const k of ['intent', 'hp_before', 'hp_after', 'max_hp']) assert.ok(k in boss.boss, k);
+});
+
+// ------------------------------------------------------------ протокол и вид
+
+test('utf8Bytes совпадает с TextEncoder', () => {
+  for (const str of ['abc', 'Привет', '🛡 Страж', 't1|0k3a|7|VA', '𝄞x']) assert.equal(utf8Bytes(str), new TextEncoder().encode(str).length);
+});
+
+test('протокол кнопок: ≤64 байт, туда-обратно, from берётся из апдейта', () => {
+  const s = lobby(2);
+  const data = encodeButton(s, 'J', 'S');
+  assert.ok(new TextEncoder().encode(data).length <= MAX_BYTES);
+  assert.deepEqual(decodeButton(data), { short: s.short, phaseSeq: s.phaseSeq, cmd: 'J', arg: 'S' });
+  const { action } = buttonToAction(data, { id: 777, first_name: 'Вася' }, s);
+  assert.deepEqual(action, { type: 'JOIN', userId: '777', name: 'Вася', phaseSeq: s.phaseSeq, arch: 'SPARK' });
+  assert.equal(buttonToAction(data.replace(s.short, 'zzzz'), { id: 1 }, s).error, 'STALE');
+  assert.equal(buttonToAction('garbage', { id: 1 }, s).error, 'BAD_ACTION');
+  assert.equal(buttonToAction(`t1|${s.short}|1|PZ`, { id: 1 }, s).error, 'BAD_ARG');
+  assert.equal(decodeButton('x'.repeat(65)), null);
+  assert.deepEqual(buttonToAction(encodeButton(s, 'M'), { id: 1 }, s), { ui: 'MENU', phaseSeq: s.phaseSeq });
+});
+
+test('доска, личное меню и виджет укладываются в лимиты Telegram во всех фазах', () => {
+  let s = lobby(4, 'limits');
+  s = JSON.parse(JSON.stringify(s));
+  s.players.forEach((p, i) => { p.name = `Оченьдлинноеимя${i}`.slice(0, 16); });
+  const seen = new Set();
+  const check = (st) => {
+    seen.add(st.phase);
+    const vm = buildBoardViewModel(st);
+    const html = renderBoardHtml(vm);
+    assert.ok(html.text.length <= 4096, `text ${html.text.length}`);
+    for (const b of vm.buttons.flat()) assert.ok(new TextEncoder().encode(b.data).length <= 64);
+    for (const u of [...users, '999']) for (const b of buildPersonalViewModel(st, u).buttons.flat()) assert.ok(b.data.length <= 64);
+    const w = toWidgetData(st);
+    assert.ok(new TextEncoder().encode(w).length <= 1024, `widget ${w.length}`);
+  };
+  check(s);
+  s = act(s, { type: 'START', userId: '101' }).state;
+  while (s.phase !== 'SUMMARY') { check(s); s = checkDeadlines(s, s.deadline).state; }
+  check(s);
+  assert.deepEqual([...seen].sort(), ['BOSS', 'LOBBY', 'ROOM', 'SUMMARY']);
+});
+
+test('доска экранирует HTML в именах игроков', () => {
+  const s = act(createMatch({ matchId: 'x', leaderId: '1', now: T0 }), { type: 'JOIN', userId: '1', name: '<b>Хак</b>&', arch: 'GUARD' }).state;
+  const { text } = renderBoardHtml(buildBoardViewModel(s));
+  assert.ok(text.includes('&lt;b&gt;Хак&lt;/b&gt;&amp;'));
+});
+
+// ------------------------------------------------------------ фазз
+
+test('фазз: 300 матчей со случайными действиями и временем сохраняют инварианты', () => {
+  const types = ['JOIN', 'LEAVE', 'START', 'PRESET', 'VOTE', 'READY', 'CANCEL'];
+  for (let m = 0; m < 300; m++) {
+    let x = m * 7919 + 1;
+    const rnd = (n) => { x = (x * 1103515245 + 12345) % 2147483648; return x % n; };
+    let s = createMatch({ matchId: `f${m}`, leaderId: users[0], seed: m, now: T0 });
+    let now = T0;
+    let steps = 0;
+    while (s.phase !== 'SUMMARY' && steps++ < 400) {
+      now += rnd(3) === 0 ? rnd(4 * MIN) : rnd(5000);
+      const type = types[rnd(types.length)];
+      if (type === 'CANCEL' && rnd(20) !== 0) continue;
+      const a = {
+        type, userId: users[rnd(4)], name: 'F', arch: Object.keys(content.ARCHETYPES)[rnd(3)],
+        preset: Object.keys(content.PRESETS)[rnd(3)], choice: rnd(2) ? 'A' : 'B',
+        phaseSeq: rnd(5) === 0 ? s.phaseSeq - 1 : s.phaseSeq,
+      };
+      const r = reduce(s, a, now);
+      if (r.error) assert.ok(r.state.version >= s.version);
+      else assert.ok(r.state.version > s.version);
+      checkInvariants(r.state);
+      s = r.state;
+    }
+    while (s.phase !== 'SUMMARY') { s = checkDeadlines(s, s.deadline).state; checkInvariants(s); }
+    assert.ok(s.outcome);
+  }
+});

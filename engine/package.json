@@ -1,0 +1,15 @@
+{
+  "name": "@threadraid/engine",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Детерминированный движок рейда ThreadRaid без зависимостей",
+  "type": "module",
+  "main": "src/index.js",
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "build": "node tools/build.js",
+    "balance": "node tools/balance.js 2000",
+    "demo": "node tools/demo.js"
+  },
+  "engines": { "node": ">=20" }
+}

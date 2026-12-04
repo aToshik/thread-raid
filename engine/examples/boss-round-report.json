@@ -1,0 +1,58 @@
+{
+  "phase": "BOSS",
+  "step": 1,
+  "outcome": "LOSS",
+  "choice_id": null,
+  "by_deadline": false,
+  "modifier_id": "MOD_NONE",
+  "scene_id": "BOSS_BULWARK",
+  "wiped": false,
+  "fighters": [
+    {
+      "user_id": "101",
+      "archetype": "GUARD",
+      "preset": "DEFEND",
+      "hp_before": 150,
+      "hp_after": 93,
+      "max_hp": 150,
+      "dmg_dealt": 27,
+      "healed": 0,
+      "downed": false,
+      "countered": false,
+      "sat_out": false
+    },
+    {
+      "user_id": "102",
+      "archetype": "SPARK",
+      "preset": "DEFEND",
+      "hp_before": 90,
+      "hp_after": 77,
+      "max_hp": 90,
+      "dmg_dealt": 20,
+      "healed": 48,
+      "downed": false,
+      "countered": false,
+      "sat_out": false
+    },
+    {
+      "user_id": "103",
+      "archetype": "BLADE",
+      "preset": "DEFEND",
+      "hp_before": 100,
+      "hp_after": 11,
+      "max_hp": 100,
+      "dmg_dealt": 104,
+      "healed": 0,
+      "downed": false,
+      "countered": false,
+      "sat_out": false
+    }
+  ],
+  "boss": {
+    "intent": "BULWARK",
+    "hp_before": 690,
+    "hp_after": 539,
+    "max_hp": 690,
+    "enraged": false
+  }
+}
