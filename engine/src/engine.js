@@ -8,7 +8,7 @@ import { simulateFight } from './combat.js';
 import {
   SCHEMA_VERSION, ENGINE_VERSION, MODES, LIMITS, ARCHETYPES, PRESETS, DEFAULT_PRESET,
   MODIFIERS, CHOICES, ENEMIES, ROOM_SCALE, ROOM_RULES, SCENES, BOSS, BOSS_INTENTS, ROASTS,
-  SKILLS, SKILL_COOLDOWN_ROUNDS, SKILL_NONE, TARGETS, ADDS,
+  SKILLS, SKILL_COOLDOWN_ROUNDS, SKILL_NONE, TARGETS, ADDS, ROOM_ACTIONS, DEFAULT_ROOM_ACTION, SECRET_PATHS, ROOM_GLOBAL_EFFECTS, ROOM_REWARD,
 } from './content.js';
 
 export const PHASES = ['LOBBY', 'ROOM', 'BOSS', 'SUMMARY'];
@@ -186,12 +186,22 @@ export function reduce(state, action, now) {
       maybeCloseEarly(s, now, events);
       return ok();
     }
-    case 'VOTE': {
+    case 'ROOM_ACT': {
+      if (!me) return fail('NOT_IN_MATCH');
+      if (s.phase !== 'ROOM') return fail('WRONG_PHASE');
+      const def = ROOM_ACTIONS[action.act];
+      if (!def || (def.classes && !def.classes.includes(me.arch))) return fail('BAD_ARG');
+      me.roomAct = action.act; me.acted = true;
+      events.push({ type: 'ROOM_ACTED', userId: uid }); // что выбрал, в событие не кладём: на доске это скрыто
+      maybeCloseEarly(s, now, events);
+      return ok();
+    }
+    case 'VOTE': { // устаревшее: A = атаковать, B = прикрыть
       if (!me) return fail('NOT_IN_MATCH');
       if (s.phase !== 'ROOM') return fail('WRONG_PHASE');
       if (action.choice !== 'A' && action.choice !== 'B') return fail('BAD_ARG');
-      me.vote = action.choice; me.acted = true;
-      events.push({ type: 'VOTED', userId: uid, choice: action.choice });
+      me.roomAct = action.choice === 'A' ? 'STRIKE' : 'COVER'; me.acted = true;
+      events.push({ type: 'ROOM_ACTED', userId: uid });
       maybeCloseEarly(s, now, events);
       return ok();
     }
@@ -236,7 +246,7 @@ function newPlayer(id, name, arch, hpBonusPct = 0) {
   const hp = Math.round(a.hp * (1 + (hpBonusPct || 0)));
   return {
     id, name: cleanName(name, id), arch, preset: DEFAULT_PRESET[arch],
-    hp, maxHp: hp, acted: false, vote: null, skill: null, skillCd: 0, target: 'BOSS',
+    hp, maxHp: hp, acted: false, vote: null, roomAct: null, skill: null, skillCd: 0, target: 'BOSS',
     stats: { dmg: 0, bossDmg: 0, healed: 0, taken: 0, downs: 0 },
   };
 }
@@ -244,7 +254,7 @@ function newPlayer(id, name, arch, hpBonusPct = 0) {
 function beginPhase(s, phase, step, now) {
   s.phase = phase; s.step = step; s.phaseSeq++;
   s.phaseStartedAt = now; s.deadline = now + phaseMs(s, phase);
-  for (const p of s.players) { p.acted = false; p.vote = null; p.skill = null; p.target = 'BOSS'; }
+  for (const p of s.players) { p.acted = false; p.vote = null; p.roomAct = null; p.skill = null; p.target = 'BOSS'; }
 }
 
 function openRoom(s, k, now, events) {
@@ -295,19 +305,6 @@ function resolvePhase(s, now, events, byDeadline) {
   else if (s.phase === 'BOSS') resolveBoss(s, now, events, byDeadline);
 }
 
-function tallyVotes(s, rng) {
-  const votes = { A: 0, B: 0 };
-  for (const p of s.players) if (p.vote) votes[p.vote]++;
-  let pick; let reason;
-  if (votes.A === 0 && votes.B === 0) { pick = rng.chance(0.5) ? 'A' : 'B'; reason = 'NO_VOTES'; }
-  else if (votes.A !== votes.B) { pick = votes.A > votes.B ? 'A' : 'B'; reason = 'MAJORITY'; }
-  else {
-    const leaderVote = findPlayer(s, s.leaderId)?.vote;
-    if (leaderVote) { pick = leaderVote; reason = 'LEADER'; } else { pick = rng.chance(0.5) ? 'A' : 'B'; reason = 'COIN'; }
-  }
-  return { votes, pick, reason };
-}
-
 function heroesFromPlayers(s) {
   return s.players.filter((p) => p.hp > 0).map((p) => ({ id: p.id, arch: p.arch, preset: p.preset, hp: p.hp, maxHp: p.maxHp, skill: p.skill, target: p.target }));
 }
@@ -331,33 +328,102 @@ function applyFight(s, result, isBoss) {
   return fighters;
 }
 
+/** Действия класса для игрока: id первого действия из реестра, доступного его классу. */
+export const roomActionsFor = (arch) => Object.entries(ROOM_ACTIONS).filter(([, a]) => !a.classes || a.classes.includes(arch)).map(([id]) => id);
+
+const inRange = (n, w) => (w.min == null || n >= w.min) && (w.max == null || n <= w.max);
+
+/**
+ * Интерпретатор эффектов комнаты. Ничего не знает про конкретные действия: берёт записи из реестров.
+ * picks: [{ userId, arch, act }]. Возвращает свёрнутые множители и вклад каждого игрока.
+ */
+export function collectRoomEffects(picks, scene) {
+  const counts = {};
+  for (const p of picks) counts[p.act] = (counts[p.act] ?? 0) + 1;
+  const holds = (when) => !when || inRange(counts[when.action] ?? 0, when);
+  const out = {
+    enemyHp: 0, taken: 0, dmg: 0, def: {}, heal: 0, reward: 0, cancelModifier: false, firstStrike: false,
+    secret: null, contrib: Object.fromEntries(picks.map((p) => [p.userId, []])), global: [],
+  };
+  const apply = (e, n, arch, who, label) => {
+    if (!holds(e.when)) return false;
+    const raw = e.value * (e.per === 'actor' ? n : 1);
+    const v = e.cap != null ? Math.max(-e.cap, Math.min(e.cap, raw)) : raw;
+    switch (e.op) {
+      case 'enemy_hp_mult': out.enemyHp += v; break;
+      case 'dmg_taken_mult': out.taken += v; break;
+      case 'dmg_mult': out.dmg += v; break;
+      case 'def_mult': if (e.scope === 'actor') out.def[arch] = (out.def[arch] ?? 0) + v; else out.def.ALL = (out.def.ALL ?? 0) + v; break;
+      case 'heal_pct': out.heal += v; break;
+      case 'reward_add': out.reward += v; break;
+      case 'cancel_modifier': out.cancelModifier = true; break;
+      case 'first_strike': out.firstStrike = true; break;
+      default: return false;
+    }
+    if (who) for (const u of who) out.contrib[u].push({ op: e.op, value: v });
+    else out.global.push({ op: e.op, value: v, label });
+    return true;
+  };
+  for (const [act, def] of Object.entries(ROOM_ACTIONS)) {
+    const actors = picks.filter((p) => p.act === act);
+    if (!actors.length) continue;
+    for (const e of def.effects) {
+      if (e.scope === 'actor') for (const a of actors) apply({ ...e, per: undefined }, 1, a.arch, [a.userId]);
+      else apply(e, actors.length, null, actors.map((a) => a.userId));
+    }
+  }
+  for (const e of ROOM_GLOBAL_EFFECTS) apply(e, 0, null, null, e.label);
+  const sp = SECRET_PATHS[scene.sceneId];
+  if (sp && holds(sp.when)) {
+    let any = false;
+    for (const e of sp.effects) any = apply(e, 0, null, null, sp.label) || any;
+    out.secret = sp.label;
+  }
+  return out;
+}
+
 function resolveRoom(s, now, events, byDeadline) {
   const rng = makeRng(s);
   const k = s.step;
   const n = Math.max(1, s.players.length);
-  const t = tallyVotes(s, rng);
-  const choice = s.scene.choices[t.pick === 'A' ? 0 : 1];
-  const cdef = CHOICES[choice.id];
+  const picks = s.players.map((p) => ({ userId: p.id, arch: p.arch, act: p.roomAct ?? DEFAULT_ROOM_ACTION, auto: !p.roomAct }));
+  const fxr = collectRoomEffects(picks, s.scene);
+  const mod = fxr.cancelModifier ? {} : MODIFIERS[s.scene.modifier].effects;
+  const roomFx = {
+    enemy_hp_mult: 1 + fxr.enemyHp, boss_dmg_mult: 1 + fxr.taken, first_strike: fxr.firstStrike,
+    dmg_mult: { ALL: 1 + fxr.dmg },
+    def_mult: Object.fromEntries(Object.entries(fxr.def).map(([a, v]) => [a, 1 + v])),
+  };
   const tmpl = ENEMIES[s.scene.enemy] ?? ENEMIES.RAT;
   const scale = ROOM_SCALE ** (k - 1);
-  const enemyHpMult = cdef.effects.enemy_hp_mult ?? 1;
   const enemies = Array.from({ length: n }, (_, i) => {
-    const hp = Math.round(tmpl.hp * scale * enemyHpMult);
+    const hp = Math.max(1, Math.round(tmpl.hp * scale * roomFx.enemy_hp_mult));
     return { key: `E${i + 1}`, name: tmpl.name, hp, maxHp: hp, atk: Math.round(tmpl.atk * scale), def: tmpl.def, isBoss: false };
   });
+  if (fxr.heal) for (const p of s.players) if (p.hp > 0) p.hp = Math.min(p.maxHp, p.hp + Math.round(p.maxHp * fxr.heal));
   const res = simulateFight({
-    heroes: heroesFromPlayers(s), enemies, effects: [MODIFIERS[s.scene.modifier].effects, cdef.effects],
+    heroes: heroesFromPlayers(s), enemies, effects: [mod, { ...roomFx, enemy_hp_mult: undefined }],
     rng, ticks: LIMITS.ticksPerFight, partySize: n,
   });
   const fighters = applyFight(s, res, false);
+  for (const f of fighters) {
+    const pk = picks.find((x) => x.userId === f.user_id);
+    f.act = pk.act; f.act_auto = pk.auto;
+    f.contrib = fxr.contrib[f.user_id] ?? [];
+  }
   const outcome = res.won ? 'WIN' : 'LOSS';
+  const rewardRaw = ROOM_REWARD.base + fxr.reward;
   let reward = 0;
-  if (res.won) { reward = cdef.effects.reward_boss_dmg ?? 0; s.buffs.bossDmg = round2(s.buffs.bossDmg + reward); }
+  if (res.won) { reward = round2(Math.max(0, Math.min(ROOM_REWARD.cap, rewardRaw))); s.buffs.bossDmg = round2(s.buffs.bossDmg + reward); }
   else s.buffs.bossHpPct = round2(s.buffs.bossHpPct + ROOM_RULES.lossBossHpPct);
+  // для GM и хроники: «маршрут» комнаты одним id из старого набора вариантов
+  const has = (a) => picks.some((x) => x.act === a);
+  const choiceId = fxr.secret ? 'SNEAK' : has('PICK_LOCK') ? 'LOOT' : has('COVER') ? 'SAFE' : 'RUSH';
 
   const report = {
-    phase: 'ROOM', step: k, outcome, choice_id: choice.id, choice_key: t.pick, vote_reason: t.reason, votes: t.votes,
-    by_deadline: byDeadline, modifier_id: s.scene.modifier, scene_id: s.scene.sceneId, boss: null,
+    phase: 'ROOM', step: k, outcome, choice_id: choiceId, secret: fxr.secret, actions: Object.fromEntries(picks.map((x) => [x.userId, x.act])),
+    global_effects: fxr.global, no_actions: picks.every((x) => x.auto),
+    by_deadline: byDeadline, modifier_id: s.scene.modifier, modifier_cancelled: fxr.cancelModifier, scene_id: s.scene.sceneId, boss: null,
     reward_boss_dmg: reward, wiped: res.wiped, fighters,
     enemies: res.enemies.map((e) => ({ key: e.key, name: e.name, hp: e.hp, max_hp: e.maxHp })),
   };
@@ -485,7 +551,7 @@ function fallbackRoast(s, report) {
   const name = (id) => findPlayer(s, id)?.name ?? '???';
   const f = report.fighters.filter((x) => !x.sat_out);
   if (report.wiped) return ROASTS.wipe;
-  if (report.vote_reason === 'NO_VOTES') return ROASTS.noVotes;
+  if (report.no_actions) return ROASTS.noVotes;
   const reckless = f.find((x) => x.preset === 'AGGRO' && x.downed && x.hp_before < x.max_hp * 0.4);
   if (reckless) return ROASTS.aggroLowHp.replace('{name}', name(reckless.user_id)).replace('{hp}', String(Math.round((reckless.hp_before / reckless.max_hp) * 100)));
   if (report.boss && f.length && f.filter((x) => x.countered).length * 2 >= f.length) {

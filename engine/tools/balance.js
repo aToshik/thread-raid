@@ -4,7 +4,7 @@
 //   blind  — не знает контр-стойку (подсказки убраны), стойка по умолчанию, приём тратит сразу, бьёт босса;
 //   smart  — читает намёк: контр-стойка, приём под намерение, срубает слуг, когда они мешают.
 import { createMatch, reduce } from '../src/engine.js';
-import { BOSS_INTENTS, SKILLS } from '../src/content.js';
+import { BOSS_INTENTS, SKILLS, ROOM_ACTIONS } from '../src/content.js';
 
 const N = Number(process.argv[2] || 2000);
 const ARCH = ['GUARD', 'BLADE', 'SPARK'];
@@ -21,9 +21,12 @@ function play(seed, n, policy) {
     t += 1000;
     for (const p of s.players) {
       if (s.phase === 'ROOM') {
-        s = reduce(s, { type: 'PRESET', userId: p.id, preset: PRE[Math.floor(r(guard * 7 + p.id.length) * 3)] }, t).state;
-        if (s.phase !== 'ROOM') break;
-        s = reduce(s, { type: 'VOTE', userId: p.id, choice: r(guard * 13) < 0.5 ? 'A' : 'B' }, t).state;
+        const mine = Object.entries(ROOM_ACTIONS).filter(([, a]) => !a.classes || a.classes.includes(p.arch)).map(([id]) => id);
+        const special = mine.find((id) => ROOM_ACTIONS[id].classes);
+        const k = Number(p.id.slice(1));
+        const smart = s.players.length === 1 ? ['SCOUT'] : ['SCOUT', 'COVER', special, 'STRIKE'];
+        const act = policy === 'random' ? mine[Math.floor(r(guard * 13 + k) * mine.length)] : policy === 'blind' ? 'STRIKE' : smart[k % smart.length];
+        s = reduce(s, { type: 'ROOM_ACT', userId: p.id, act }, t).state;
       } else if (s.phase === 'BOSS') {
         const me = s.players.find((x) => x.id === p.id);
         const k = Number(p.id.slice(1));
