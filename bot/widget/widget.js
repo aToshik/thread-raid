@@ -16,14 +16,14 @@ function enums() {
     A: Object.values(ARCHETYPES).map((a) => [a.code, a.emoji, a.label]),
     P: Object.values(PRESETS).map((p) => [p.code, p.emoji, p.label, p.hint]),
     I: Object.values(BOSS_INTENTS).map((i) => [i.label, i.hint, presetKeys.indexOf(i.counter)]),
-    M: Object.values(MODIFIERS).map((m) => [m.label, m.desc]),
+    M: Object.values(MODIFIERS).map((m) => [m.label, m.desc, m.icon]),
     R: LIMITS.rooms,
     B: LIMITS.bossRounds,
   };
 }
 
 const CSS = `*{box-sizing:border-box;margin:0}body{font:var(--tg-text-font-size,14px)/1.35 system-ui,sans-serif;color:var(--tg-theme-text-color,#111);background:var(--tg-theme-bg-color,#fff);padding:10px}
-h1{font-size:15px}.s{color:var(--tg-theme-hint-color,#888);font-size:12px}.c{margin:6px 0}.m{font-size:12px;font-style:italic;margin:4px 0}
+h1{font-size:15px}.s{color:var(--tg-theme-hint-color,#888);font-size:12px}.c{margin:6px 0}.m{font-size:12px;font-style:italic;margin:4px 0}.x{font-style:italic;padding-left:8px;border-left:3px solid var(--tg-theme-hint-color,#aaa)}.md{font-size:12px;margin:4px 0}.pv{font-size:12px;padding:6px 8px;margin:4px 0 8px;border-radius:8px;background:var(--tg-theme-secondary-bg-color,#f2f2f2)}.ft{margin-top:8px;font-size:11px;color:var(--tg-theme-hint-color,#888)}
 .r{display:flex;align-items:center;gap:6px;margin:3px 0;font-size:13px}.n{flex:0 0 34%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .b{flex:1;height:7px;border-radius:4px;background:var(--tg-theme-secondary-bg-color,#eee);overflow:hidden}.b i{display:block;height:100%;background:#3c9}
 .boss i{background:#e54}.me{font-weight:600}.w{flex-basis:50%}.q{margin-top:2px}.g{display:flex;flex-wrap:wrap;gap:5px;margin-top:6px}
@@ -45,25 +45,23 @@ var cd=j(W&&W.chatData),pd=j(W&&W.publicData)||{},el=document.getElementById('ap
 if(!cd){el.innerHTML='<h1>ThreadRaid</h1><p class="s">Доска загружается…</p>';return}
 var me=W&&W.viewer&&pd.i?pd.i.indexOf(String(W.viewer.id)):-1,H=cd.h||[],o=[];
 var badge=cd.p===0?'Сбор отряда':cd.p===1?'Комната '+cd.st+'/'+E.R:cd.p===2?'Босс · раунд '+cd.st+'/'+E.B:cd.o===1?'🏆 Победа':cd.o===2?'💀 Поражение':'Рейд отменён';
-o.push('<h1>'+h(pd.t||'ThreadRaid')+'</h1><div class="s">'+badge);
-if(cd.p<3){var d=new Date(cd.d*1000);o.push(' · ⏳ до '+('0'+d.getHours()).slice(-2)+':'+('0'+d.getMinutes()).slice(-2))}
-o.push('</div>');
-if(pd.x&&cd.p>0&&cd.p<3)o.push('<p class="c">'+h(pd.x)+'</p>');
-if(cd.m>0&&cd.p>0&&cd.p<3)o.push('<p class="m">🌀 '+h(E.M[cd.m][0])+': '+h(E.M[cd.m][1])+'</p>');
-if(cd.b){o.push('<div class="r"><span class="n w">👹 '+h(pd.bn||'Босс')+(cd.b[3]?' 🔥':'')+'</span>'+bar(cd.b[0],cd.b[1],'boss')+'<span>'+cd.b[0]+'</span></div>');
-if(cd.p===2&&cd.b[2]>=0){var it=E.I[cd.b[2]];o.push('<p class="m">Готовит «'+h(it[0])+'»: '+h(it[1])+'. Контр: <b>'+h(E.P[it[2]][2])+'</b></p>')}}
+var ft=badge;if(cd.p<3){var d=new Date(cd.d*1000);ft+=' · ⏳ до '+('0'+d.getHours()).slice(-2)+':'+('0'+d.getMinutes()).slice(-2)+(cd.p>0?' или когда сходят все':'')}
+if((pd.lt||pd.r)&&cd.p>0)o.push('<div class="pv">'+(pd.lt?'<b>📜 '+h(pd.lt)+'</b>':'')+(pd.r?'<div>🎙 '+h(pd.r)+'</div>':'')+'</div>');
+o.push('<h1>'+(cd.p===1?'🚪 ':cd.p===2?'💀 ':'')+h(pd.t||'ThreadRaid')+'</h1>');
+if(pd.x&&cd.p>0&&cd.p<3)o.push('<p class="c x">'+h(pd.x)+'</p>');
+if(cd.m>0&&cd.p>0&&cd.p<3)o.push('<p class="md">'+E.M[cd.m][2]+' <b>'+h(E.M[cd.m][0])+'</b>: '+h(E.M[cd.m][1])+'</p>');
+if(cd.b){o.push('<div class="r"><span class="n w">💀 '+h(pd.bn||'Босс')+(cd.b[3]?' 🔥':'')+'</span>'+bar(cd.b[0],cd.b[1],'boss')+'<span>'+cd.b[0]+'</span></div>');
+if(cd.p===2&&cd.b[2]>=0){var it=E.I[cd.b[2]];o.push('<p class="md">⚠️ Готовит <b>«'+h(it[0])+'»</b>: '+h(it[1])+'. Лучший ответ: <b>'+E.P[it[2]][1]+' '+h(E.P[it[2]][2])+'</b></p>')}}
 if(!H.length)o.push('<p class="s">Отряд пуст. Выбери класс, чтобы вступить.</p>');
 H.forEach(function(x,i){var a=E.A[x[0]],p=E.P[x[1]];o.push('<div class="r'+(i===me?' me':'')+'"><span class="n">'+a[1]+' '+h((pd.n||[])[i]||a[2])+'</span>'+bar(x[2],x[3])+'<span>'+x[2]+' '+p[1]+(cd.p===1||cd.p===2?(x[4]?' ✅':' ⌛'):'')+'</span></div>')});
-if(pd.r)o.push('<p class="m">🎙 '+h(pd.r)+'</p>');
-if(pd.lt&&cd.p>0)o.push('<p class="s">'+h(pd.lt)+'</p>');
 var g=[],q=[];
 if(cd.p===0){E.A.forEach(function(a){g.push(btn(a[1]+' '+a[2],'J'+a[0],me>=0&&E.A[H[me][0]][0]!==a[0]))});g.push(btn('▶️ Старт','S'))}
 if(cd.p===1){var c=cd.c||[0,0],L=pd.c||['Вариант A','Вариант B'];g.push(btn('A: '+L[0]+(c[0]?' · '+c[0]:''),'VA'));g.push(btn('B: '+L[1]+(c[1]?' · '+c[1]:''),'VB'))}
 if(cd.p<3&&(me>=0||cd.p===2)){E.P.forEach(function(p,i){q.push(btn(p[1]+' '+p[2],'P'+p[0],!(me>=0&&H[me][1]===i)))})}
-if(cd.p===2)q.push(btn('✅ Оставить пресет','R',1));
+if(cd.p===2)q.push(btn('✅ Оставить стойку','R',1));
 if(g.length)o.push('<div class="g">'+g.join('')+'</div>');
-if(q.length)o.push('<div class="s c">'+(cd.p===2?'Твой ход:':'Твой пресет:')+'</div><div class="g q">'+q.join('')+'</div>');
-if(cd.p===3)o.push('<p class="s c">Новый рейд: команда /raid</p>');
+if(q.length)o.push('<div class="s c">'+(cd.p===2?'Твой ход: выбери стойку':'Твоя стойка:')+'</div><div class="g q">'+q.join('')+'</div>');
+o.push('<div class="ft">'+ft+(cd.p===3?' · новый рейд: /raid':'')+'</div>');
 el.innerHTML=o.join('');
 Array.prototype.forEach.call(el.querySelectorAll('button'),function(b){if(!W||W.isPreview)b.disabled=true;b.onclick=function(){send(cd,b.getAttribute('data-c'))}});
 }

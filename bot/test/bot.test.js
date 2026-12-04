@@ -44,8 +44,8 @@ test('полный рейд вдвоём: виджет отклонён, дос�
   assert.ok(h.calls.some((c) => c.method === 'sendWidget'), 'сначала пробуем виджет');
   assert.equal((await h.row()).board.mode, 'rich');
 
-  await h.click(users[0], /Клинок/);
-  await h.click(users[1], /Страж/);
+  await h.click(users[0], /Разбойник/);
+  await h.click(users[1], /Воин/);
   // правки внутри фазы дебаунсятся: доску догоняет sweep
   h.advance(5000); await h.bot.sweep();
   assert.equal((await h.row()).state.players.length, 2);
@@ -64,7 +64,7 @@ test('полный рейд вдвоём: виджет отклонён, дос�
   assert.equal(r.state.phase, 'BOSS');
   // босс: один выбирает пресет, второй молчит, раунд закрывает дедлайн через sweep
   while ((await h.row()).state.phase === 'BOSS') {
-    await h.click(users[0], /Оборона/);
+    await h.click(users[0], /Защита/);
     h.advance(3 * 60e3 + 1000);
     await h.bot.sweep();
   }
@@ -87,11 +87,11 @@ test('кнопки отвечают нажавшему, ошибки движк�
 test('личное меню уходит эфемерным сообщением, клик в нём правит его же', async () => {
   const h = harness({ fail: { sendWidget: 400 } });
   await h.msg(users[0], '/raid');
-  await h.click(users[0], /Искра/);
-  await h.click(users[0], /Мой пресет/);
+  await h.click(users[0], /Клирик/);
+  await h.click(users[0], /Мой герой/);
   const eph = h.calls.filter((c) => c.method === 'sendMessage' && c.params.ephemeral_message_parameters).pop();
   assert.equal(eph.params.ephemeral_message_parameters.receiver_user_id, users[0].id);
-  const presetBtn = eph.params.reply_markup.inline_keyboard[0].find((b) => /Натиск/.test(b.text));
+  const presetBtn = eph.params.reply_markup.inline_keyboard[0].find((b) => /Ярость/.test(b.text));
   await h.bot.handleUpdate({ update_id: 999, callback_query: { id: 'x', from: users[0], data: presetBtn.callback_data, message: { message_id: 0, ephemeral_message_id: 77, chat: { id: CHAT } } } });
   assert.equal((await h.row()).state.players[0].preset, 'AGGRO');
   const edit = h.calls.find((c) => c.method === 'editEphemeralMessageText');
@@ -116,10 +116,10 @@ test('429 на правке откладывает доску, sweep её дог
   const h = harness({ fail: { sendWidget: 400 } });
   await h.msg(users[0], '/raid');
   h.advance(5000);
-  await h.click(users[0], /Клинок/); // правка сразу (пауза прошла)
+  await h.click(users[0], /Разбойник/); // правка сразу (пауза прошла)
   const edits = () => h.calls.filter((c) => c.method === 'editMessageText').length;
   assert.equal(edits(), 1);
-  await h.click(users[1], /Страж/); // слишком рано: только помечаем
+  await h.click(users[1], /Воин/); // слишком рано: только помечаем
   assert.equal(edits(), 1);
   h.advance(4000);
   await h.bot.sweep();
@@ -136,7 +136,7 @@ test('если виджет принят, доска живёт в виджет�
   const data = `t1|${r0.state.short}|${r0.state.phaseSeq}|JB`;
   await h.bot.handleUpdate({ update_id: 1, widget_query: { id: 'w1', from: users[0], chat: { id: CHAT }, data } });
   const ans = h.calls.find((c) => c.method === 'answerWidgetQuery');
-  assert.match(ans.params.data, /Клинок/);
+  assert.match(ans.params.data, /Разбойник/);
   h.advance(5000); await h.bot.sweep();
   const ed = h.calls.find((c) => c.method === 'editMessageWidgetData');
   assert.ok(ed && JSON.parse(ed.params.chat_data).h.length === 1);
@@ -169,6 +169,21 @@ test('HTML виджета укладывается в лимиты Telegram и �
     new Function('window', 'document', 'setTimeout', 'clearTimeout', script)({ TelegramWidget: W }, doc, () => 0, () => {});
     assert.ok(app.innerHTML.includes('<h1>'), `фаза ${st.phase}`);
     if (st.phase === 'ROOM') assert.match(app.innerHTML, /data-c="VA"/);
-    if (st.phase === 'BOSS') assert.match(app.innerHTML, /Контр/);
+    if (st.phase === 'BOSS') assert.match(app.innerHTML, /Лучший ответ/);
   }
+});
+
+test('rich-доска: итог прошлой фазы сверху, системная строка в footer внизу, описания классов в лобби', async () => {
+  const { renderBoardRich } = await import('../core/render-rich.js');
+  let s = createMatch({ matchId: 'r', leaderId: '1', now: 0 });
+  const lobby = renderBoardRich(buildBoardViewModel(s));
+  assert.match(lobby, /танк в тяжёлой броне/);
+  s = reduce(s, { type: 'JOIN', userId: '1', name: 'Аня', arch: 'BLADE' }, 1).state;
+  s = reduce(s, { type: 'START', userId: '1' }, 2).state;
+  s = reduce(s, { type: 'VOTE', userId: '1', choice: 'A' }, 3).state; // комната 1 закрыта, открыта комната 2
+  const html = renderBoardRich(buildBoardViewModel(s));
+  const iLast = html.indexOf('📜'); const iScene = html.indexOf('<h3>'); const iFoot = html.indexOf('<footer>'); const iBtn = html.indexOf('<tg-button');
+  assert.ok(iLast >= 0 && iLast < iScene && iScene < iFoot && iFoot < iBtn, 'порядок: итог → сцена → системная строка → кнопки');
+  assert.match(html.slice(iFoot), /Комната 2 из 3 · ⏳/);
+  assert.ok(!html.slice(0, iFoot).includes('⏳'), 'дедлайн только в системной строке');
 });
