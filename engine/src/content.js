@@ -1,3 +1,4 @@
+import { actSet } from './acts.js';
 // Игровой контент и баланс. Все числа здесь, чтобы крутить их после плейтеста,
 // не трогая логику. AI GM меняет только тексты и modifier из белого списка.
 
@@ -82,13 +83,13 @@ export const ROOM_RULES = {
 
 /** Фоллбэк-пул сцен (ROADMAP этап 4). GM может переписать тексты через GM_SCENE. */
 export const SCENES = [
-  { id: 'R01', artTag: 'crypt', enemy: 'RAT', modifier: 'MOD_ACID_MIST', choices: ['RUSH', 'SAFE'], title: 'Затопленный склеп', text: 'Из канав поднимается ядовитый пар, а гоблины уже делят ваши кошельки.' },
-  { id: 'R02', artTag: 'armory', enemy: 'DRONE', modifier: 'MOD_OVERCHARGE', choices: ['LOOT', 'SNEAK'], title: 'Оружейная мёртвых', text: 'Скелеты-лучники стерегут ржавые стойки. В углу поблёскивает окованный сундук.' },
-  { id: 'R03', artTag: 'gate', enemy: 'GOLEM', modifier: 'MOD_IRON_WALL', choices: ['RUSH', 'SNEAK'], title: 'Зал стражей', text: 'Каменный голем дремлет у ворот. Сбоку осыпается узкий тайный лаз.' },
-  { id: 'R04', artTag: 'swamp', enemy: 'WISP', modifier: 'MOD_BOSS_RAGE', choices: ['SAFE', 'LOOT'], title: 'Болото огоньков', text: 'Огоньки манят в трясину и злятся, когда за ними не идут. Луна над болотом багровеет.' },
-  { id: 'R05', artTag: 'library', enemy: 'DRONE', modifier: 'MOD_NONE', choices: ['LOOT', 'SAFE'], title: 'Библиотека лича', text: 'Полки ломятся от запретных книг. Скелеты охраняют их, не умея читать.' },
-  { id: 'R06', artTag: 'bridge', enemy: 'RAT', modifier: 'MOD_OVERCHARGE', choices: ['RUSH', 'LOOT'], title: 'Подвесной мост', text: 'Мост скрипит над пропастью. Гоблины требуют пошлину и не принимают торг.' },
-  { id: 'R07', artTag: 'mine', enemy: 'GOLEM', modifier: 'MOD_ACID_MIST', choices: ['SAFE', 'SNEAK'], title: 'Ядовитые копи', text: 'С потолка капает яд и точит камень голема. И ваши доспехи заодно.' },
+  { id: 'R01', artTag: 'crypt', enemy: 'RAT', modifier: 'MOD_ACID_MIST', choices: ['RUSH', 'SAFE'], acts: actSet('Закрыться от пара', 'Найти сток воды', 'Гнать гоблинов', 'Выбить решётку', 'Тиснуть кошельки', 'Разогнать пар'), title: 'Затопленный склеп', text: 'Из канав поднимается ядовитый пар, а гоблины уже делят ваши кошельки.' },
+  { id: 'R02', artTag: 'armory', enemy: 'DRONE', modifier: 'MOD_OVERCHARGE', choices: ['LOOT', 'SNEAK'], acts: actSet('Щиты вверх', 'Высмотреть лучников', 'Лезть на стойки', 'Снести стойку', 'Вскрыть сундук', 'Заговорить ржавчину'), title: 'Оружейная мёртвых', text: 'Скелеты-лучники стерегут ржавые стойки. В углу поблёскивает окованный сундук.' },
+  { id: 'R03', artTag: 'gate', enemy: 'GOLEM', modifier: 'MOD_IRON_WALL', choices: ['RUSH', 'SNEAK'], acts: actSet('Встать перед големом', 'Проверить лаз', 'Разбудить кувалдой', 'Вынести ворота', 'Снять замок с ворот', 'Стереть руну голема'), title: 'Зал стражей', text: 'Каменный голем дремлет у ворот. Сбоку осыпается узкий тайный лаз.' },
+  { id: 'R04', artTag: 'swamp', enemy: 'WISP', modifier: 'MOD_BOSS_RAGE', choices: ['SAFE', 'LOOT'], acts: actSet('Держаться кочек', 'Пойти за огоньком', 'Гасить огоньки', 'Прорубить тропу', 'Достать сундук из тины', 'Успокоить луну'), title: 'Болото огоньков', text: 'Огоньки манят в трясину и злятся, когда за ними не идут. Луна над болотом багровеет.' },
+  { id: 'R05', artTag: 'library', enemy: 'DRONE', modifier: 'MOD_NONE', choices: ['LOOT', 'SAFE'], acts: actSet('Прикрыться стеллажами', 'Найти нужную полку', 'Бить скелетов-стражей', 'Выбить дверь хранилища', 'Вскрыть запретный том', 'Снять печать с книг'), title: 'Библиотека лича', text: 'Полки ломятся от запретных книг. Скелеты охраняют их, не умея читать.' },
+  { id: 'R06', artTag: 'bridge', enemy: 'RAT', modifier: 'MOD_OVERCHARGE', choices: ['RUSH', 'LOOT'], acts: actSet('Держать мост щитами', 'Искать обход под мостом', 'Не платить, а бить', 'Сломать шлагбаум', 'Стащить кассу гоблинов', 'Заговорить канаты'), title: 'Подвесной мост', text: 'Мост скрипит над пропастью. Гоблины требуют пошлину и не принимают торг.' },
+  { id: 'R07', artTag: 'mine', enemy: 'GOLEM', modifier: 'MOD_ACID_MIST', choices: ['SAFE', 'SNEAK'], acts: actSet('Подпереть кровлю', 'Идти по карнизу', 'Бить сквозь капель', 'Обрушить свод на голема', 'Открыть вентиль', 'Нейтрализовать яд'), title: 'Ядовитые копи', text: 'С потолка капает яд и точит камень голема. И ваши доспехи заодно.' },
 ];
 
 /** Намерения босса: телеграфируются заранее, правильный пресет — контр (+20% урона, −20% входящего). */
@@ -184,6 +185,19 @@ export const ROOM_ACTIONS = {
   LIFT_CURSE: { emoji: '✨', label: 'Снять проклятие', classes: ['SPARK'], hint: 'Гасит модификатор комнаты, отряд лечится на 10% HP',
     effects: [{ op: 'cancel_modifier', value: 1 }, { op: 'heal_pct', value: 0.1 }] },
 };
+/**
+ * Действия комнаты в порядке показа: [{ id, emoji, label, hint, classes }]. label берётся из scene.acts (подача под сцену),
+ * без acts предлагаются все общие действия со стандартными названиями. arch: оставить только доступные классу.
+ */
+export function sceneActions(acts, arch = null) {
+  const entries = acts && Object.keys(acts).length
+    ? Object.entries(acts).filter(([id]) => ROOM_ACTIONS[id])
+    : Object.entries(ROOM_ACTIONS).filter(([, a]) => !a.classes).map(([id, a]) => [id, a.label]);
+  return entries
+    .map(([id, v]) => ({ id, emoji: (typeof v === 'object' && v.emoji) || ROOM_ACTIONS[id].emoji, label: typeof v === 'string' ? v : v.label, hint: ROOM_ACTIONS[id].hint, classes: ROOM_ACTIONS[id].classes ?? null }))
+    .filter((a) => !arch || !a.classes || a.classes.includes(arch));
+}
+
 /** Правила комнаты, которые действуют всегда (условия смотрят на выбор отряда). */
 export const ROOM_GLOBAL_EFFECTS = [
   { op: 'dmg_taken_mult', value: 0.25, when: { action: 'COVER', max: 0 }, label: 'Никто не прикрыл отряд' },

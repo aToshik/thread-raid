@@ -17,9 +17,11 @@ function play(seed, n, policy) {
   for (let i = 0; i < n; i++) s = reduce(s, { type: 'JOIN', userId: `u${i}`, name: `P${i}`, arch: ARCH[Math.floor(r(i) * 3)] }, t).state;
   s = reduce(s, { type: 'START', userId: 'u0' }, t).state;
   let guard = 0;
-  while (s.phase !== 'SUMMARY' && guard++ < 50) {
+  while (s.phase !== 'SUMMARY' && guard++ < 80) {
     t += 1000;
     for (const p of s.players) {
+      if (s.phase === 'INTERMISSION') { s = reduce(s, { type: 'NEXT', userId: p.id }, t).state; if (s.phase !== 'INTERMISSION') break; continue; }
+      if (p.sitOut) continue;
       if (s.phase === 'ROOM') {
         const mine = Object.entries(ROOM_ACTIONS).filter(([, a]) => !a.classes || a.classes.includes(p.arch)).map(([id]) => id);
         const special = mine.find((id) => ROOM_ACTIONS[id].classes);
@@ -64,7 +66,7 @@ for (const policy of ['random', 'blind', 'smart']) {
       const s = play(i + 1, n, policy);
       if (s.outcome === 'VICTORY') wins++;
       for (const h of s.history) { if (h.phase === 'ROOM') { rooms++; if (h.outcome === 'WIN') roomWins++; } else rounds++; }
-      if (s.outcome !== 'VICTORY') hpLeft += s.boss.hp / s.boss.maxHp;
+      if (s.outcome !== 'VICTORY') hpLeft += s.boss ? s.boss.hp / s.boss.maxHp : 1;
       downs += s.players.reduce((a, p) => a + p.stats.downs, 0) / n;
     }
     const lost = N - wins;

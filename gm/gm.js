@@ -104,7 +104,7 @@ export function buildGMInput(report, ctx = {}) {
       p: byUser[f.user_id], class: f.archetype, preset: f.preset,
       hp: `${pct(f.hp_before, f.max_hp)}%→${pct(f.hp_after, f.max_hp)}%`,
       dmg: f.dmg_dealt || 0, heal: f.healed || 0, down: !!f.downed, countered: !!f.countered,
-      ...(f.act ? { action: f.act, auto: f.act_auto || undefined } : {}),
+      ...(f.act ? { action: f.act, action_label: f.act_label || undefined, auto: f.act_auto || undefined } : {}),
     })),
     ...(report.phase === 'ROOM' && report.actions ? { secret_path: report.secret || null, nobody_covered: (report.global_effects || []).some((g) => g.op === 'dmg_taken_mult') } : {}),
   } : null;
@@ -342,7 +342,7 @@ export function chronicleStats(reports = []) {
   const route = [];
   for (const r of reports) {
     if (!r) continue;
-    if (r.phase === 'ROOM' && r.choice_id && CHOICES[r.choice_id]) route.push(CHOICES[r.choice_id].label);
+    if (r.phase === 'ROOM') { if (r.route_label) route.push(r.route_label); else if (r.choice_id && CHOICES[r.choice_id]) route.push(CHOICES[r.choice_id].label); }
     if (r.phase === 'BOSS') { bossRounds++; if ((r.fighters || []).some((f) => f.countered)) countered++; }
     for (const f of r.fighters || []) {
       const s = per[f.user_id] || (per[f.user_id] = { user_id: f.user_id, dmg: 0, heal: 0, taken: 0, downs: 0 });
@@ -423,9 +423,8 @@ export async function getEpilogue(reports, ctx = {}, opts = {}) {
     return fit(substituteNames(s, tokens, ctx.names), limit);
   };
   const e = ok(res.data.epilogue, LIMITS.epilogue);
-  const m = ok(res.data.mvp_line, LIMITS.mvp_line);
   if (!e) return { epilogue: fallback, source: 'fallback', error: 'invalid' };
-  return { epilogue: m ? `${e}\n${m}` : e, source: 'llm' };
+  return { epilogue: e, source: 'llm' }; // строку про MVP движок печатает сам, повторять её не нужно
 }
 
 // ---------------------------------------------------------------------------

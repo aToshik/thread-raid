@@ -17,6 +17,24 @@ function checkEffect(e, where, errs, actionIds) {
   }
 }
 
+/** Названия действий сцены: ключи из ROOM_ACTIONS, есть действие по умолчанию, каждому классу доступно 2–4 действия. */
+function checkActs(acts, where, errs) {
+  if (acts == null) return;
+  if (typeof acts !== 'object') { errs.push(`${where}.acts: нужен объект {ID: 'название'}`); return; }
+  for (const [id, v] of Object.entries(acts)) {
+    if (!C.ROOM_ACTIONS[id]) { errs.push(`${where}.acts.${id}: нет такого действия в ROOM_ACTIONS`); continue; }
+    const label = typeof v === 'string' ? v : v?.label;
+    if (typeof label !== 'string' || !label.trim() || label.length > 24) errs.push(`${where}.acts.${id}: название 1–24 символа (кнопка)`);
+  }
+  if (!(C.DEFAULT_ROOM_ACTION in acts)) errs.push(`${where}.acts: нужно действие по умолчанию ${C.DEFAULT_ROOM_ACTION}`);
+  for (const arch of Object.keys(C.ARCHETYPES)) {
+    const n = C.sceneActions(acts, arch).length;
+    if (n < 2 || n > 4) errs.push(`${where}.acts: классу ${arch} доступно ${n} действий, нужно 2–4`);
+  }
+  const labels = Object.values(acts).map((v) => (typeof v === 'string' ? v : v?.label));
+  if (new Set(labels).size !== labels.length) errs.push(`${where}.acts: названия действий повторяются`);
+}
+
 /** @returns {string[]} список ошибок, пустой массив — контент в порядке */
 export function validateContent() {
   const errs = [];
@@ -41,6 +59,8 @@ export function validateContent() {
     if (!C.ENEMIES[s.enemy]) errs.push(`SCENES.${s.id}: нет врага ${s.enemy}`);
     if (!C.MODIFIERS[s.modifier]) errs.push(`SCENES.${s.id}: нет модификатора ${s.modifier}`);
     for (const c of s.choices) if (!C.CHOICES[c]) errs.push(`SCENES.${s.id}: нет варианта ${c}`);
+    if (!s.acts) errs.push(`SCENES.${s.id}: нет acts (названия действий под сцену)`);
+    checkActs(s.acts, `SCENES.${s.id}`, errs);
     const sp = C.SECRET_PATHS[s.id];
     if (!sp) errs.push(`SCENES.${s.id}: нет тайного пути в SECRET_PATHS`);
     else {
@@ -77,6 +97,8 @@ function validateArcs(errs, actionIds) {
       if (!C.MODIFIERS[b.modifier]) errs.push(`${bw}: нет модификатора ${b.modifier}`);
       if (b.modifier === 'MOD_BOSS_RAGE') errs.push(`${bw}: MOD_BOSS_RAGE только для босса`);
       txt(b.title, `${bw}.title`, ARC_LIMITS.title);
+      if (!b.acts) errs.push(`${bw}: нет acts (названия действий под сцену)`);
+      checkActs(b.acts, bw, errs);
       for (const f of ['text', 'win', 'found', 'loss']) txt(b[f], `${bw}.${f}`);
       if (!b.secret?.when || !b.secret.label || b.secret.label.length > 40) errs.push(`${bw}.secret: нужны when и label до 40 символов`);
       (b.secret?.effects ?? []).forEach((e, j) => checkEffect(e, `${bw}.secret.effects[${j}]`, errs, actionIds));

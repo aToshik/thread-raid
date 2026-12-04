@@ -9,7 +9,7 @@ import { simulateFight } from './combat.js';
 import {
   SCHEMA_VERSION, ENGINE_VERSION, MODES, LIMITS, ARCHETYPES, PRESETS, DEFAULT_PRESET,
   MODIFIERS, CHOICES, ENEMIES, ROOM_SCALE, ROOM_RULES, SCENES, BOSS, BOSS_INTENTS, ROASTS,
-  SKILLS, SKILL_COOLDOWN_ROUNDS, SKILL_NONE, TARGETS, ADDS, ROOM_ACTIONS, DEFAULT_ROOM_ACTION, SECRET_PATHS, ROOM_GLOBAL_EFFECTS, ROOM_REWARD,
+  SKILLS, SKILL_COOLDOWN_ROUNDS, SKILL_NONE, TARGETS, ADDS, ROOM_ACTIONS, DEFAULT_ROOM_ACTION, SECRET_PATHS, ROOM_GLOBAL_EFFECTS, ROOM_REWARD, sceneActions,
 } from './content.js';
 
 export const PHASES = ['LOBBY', 'ROOM', 'BOSS', 'INTERMISSION', 'SUMMARY'];
@@ -26,6 +26,7 @@ export const ERRORS = {
   NOT_LEADER: 'Это может только лидер рейда',
   NOT_ENOUGH: 'Нужен хотя бы один игрок',
   BAD_GM: 'Ответ GM не прошёл проверку',
+  DOWNED: 'Герой пал и пропускает этот раунд',
   COOLDOWN: 'Приём ещё перезаряжается, он вернётся в следующем раунде',
 };
 
@@ -185,6 +186,7 @@ export function reduce(state, action, now) {
     case 'READY': {
       if (!me) return fail('NOT_IN_MATCH');
       if (s.phase !== 'BOSS') return fail('WRONG_PHASE');
+      if (me.sitOut) return fail('DOWNED');
       me.acted = true;
       events.push({ type: 'READY', userId: uid });
       maybeCloseEarly(s, now, events);
@@ -193,8 +195,8 @@ export function reduce(state, action, now) {
     case 'ROOM_ACT': {
       if (!me) return fail('NOT_IN_MATCH');
       if (s.phase !== 'ROOM') return fail('WRONG_PHASE');
-      const def = ROOM_ACTIONS[action.act];
-      if (!def || (def.classes && !def.classes.includes(me.arch))) return fail('BAD_ARG');
+      if (me.sitOut) return fail('DOWNED');
+      if (!sceneActions(s.scene?.acts, me.arch).some((a) => a.id === action.act)) return fail('BAD_ARG');
       me.roomAct = action.act; me.acted = true;
       events.push({ type: 'ROOM_ACTED', userId: uid }); // что выбрал, в событие не кладём: на доске это скрыто
       maybeCloseEarly(s, now, events);
@@ -203,6 +205,7 @@ export function reduce(state, action, now) {
     case 'VOTE': { // устаревшее: A = атаковать, B = прикрыть
       if (!me) return fail('NOT_IN_MATCH');
       if (s.phase !== 'ROOM') return fail('WRONG_PHASE');
+      if (me.sitOut) return fail('DOWNED');
       if (action.choice !== 'A' && action.choice !== 'B') return fail('BAD_ARG');
       me.roomAct = action.choice === 'A' ? 'STRIKE' : 'COVER'; me.acted = true;
       events.push({ type: 'ROOM_ACTED', userId: uid });
@@ -269,7 +272,7 @@ function newPlayer(id, name, arch, hpBonusPct = 0) {
   const hp = Math.round(a.hp * (1 + (hpBonusPct || 0)));
   return {
     id, name: cleanName(name, id), arch, preset: DEFAULT_PRESET[arch],
-    hp, maxHp: hp, acted: false, vote: null, roomAct: null, skill: null, skillCd: 0, target: 'BOSS',
+    hp, maxHp: hp, sitOut: false, acted: false, vote: null, roomAct: null, skill: null, skillCd: 0, target: 'BOSS',
     stats: { dmg: 0, bossDmg: 0, healed: 0, taken: 0, downs: 0 },
   };
 }
@@ -277,7 +280,7 @@ function newPlayer(id, name, arch, hpBonusPct = 0) {
 function beginPhase(s, phase, step, now) {
   s.phase = phase; s.step = step; s.phaseSeq++;
   s.phaseStartedAt = now; s.deadline = now + phaseMs(s, phase);
-  for (const p of s.players) { p.acted = false; p.vote = null; p.roomAct = null; p.skill = null; p.target = 'BOSS'; }
+  for (const p of s.players) { p.acted = !!p.sitOut; p.vote = null; p.roomAct = null; p.skill = null; p.target = 'BOSS'; }
 }
 
 function openRoom(s, k, now, events) {
@@ -285,10 +288,9 @@ function openRoom(s, k, now, events) {
   const pool = SCENES.filter((x) => !s.usedScenes.includes(x.id));
   const sc = arcScene(s.arc, k) ?? rng.pick(pool.length ? pool : SCENES);
   s.usedScenes.push(sc.id);
-  for (const p of s.players) if (p.hp <= 0) p.hp = Math.round(p.maxHp * ROOM_RULES.reviveHpPct);
   s.scene = {
     sceneId: sc.id, source: 'fallback', artTag: sc.artTag, enemy: sc.enemy,
-    title: sc.title, text: sc.text, modifier: sc.modifier, roast: s.scene?.roast ?? null,
+    title: sc.title, text: sc.text, modifier: sc.modifier, acts: sc.acts ?? null, roast: s.scene?.roast ?? null,
     choices: sc.choices.map((id) => ({ id, label: CHOICES[id].label })),
   };
   beginPhase(s, 'ROOM', k, now);
@@ -306,7 +308,6 @@ function openBoss(s, round, now, events, intent = null) {
   }
   const intents = Object.keys(BOSS_INTENTS).filter((i) => i !== s.boss.intent);
   s.boss.intent = intent && BOSS_INTENTS[intent] ? intent : rng.pick(intents);
-  for (const p of s.players) if (p.hp <= 0) p.hp = Math.round(p.maxHp * BOSS.reviveHpPct);
   s.boss.adds = ADDS.count(n);
   const it = BOSS_INTENTS[s.boss.intent];
   s.scene = {
@@ -337,7 +338,7 @@ function enterIntermission(s, next, now, events) {
   s.pendingGm = null;
   s.phase = 'INTERMISSION'; s.next = next; s.phaseSeq++;
   s.phaseStartedAt = now; s.deadline = now + (MODES[s.mode].pauseMs ?? 10e3);
-  for (const p of s.players) { p.acted = false; p.vote = null; p.roomAct = null; p.skill = null; p.target = 'BOSS'; }
+  for (const p of s.players) { p.acted = !!p.sitOut; p.vote = null; p.roomAct = null; p.skill = null; p.target = 'BOSS'; }
   events.push({ type: 'INTERMISSION', next, phaseSeq: s.phaseSeq });
 }
 
@@ -384,7 +385,7 @@ function applyFight(s, result, isBoss) {
 }
 
 /** Действия класса для игрока: id первого действия из реестра, доступного его классу. */
-export const roomActionsFor = (arch) => Object.entries(ROOM_ACTIONS).filter(([, a]) => !a.classes || a.classes.includes(arch)).map(([id]) => id);
+export const roomActionsFor = (arch, scene = null) => sceneActions(scene?.acts, arch).map((a) => a.id);
 
 const inRange = (n, w) => (w.min == null || n >= w.min) && (w.max == null || n <= w.max);
 
@@ -395,7 +396,8 @@ const inRange = (n, w) => (w.min == null || n >= w.min) && (w.max == null || n <
 export function collectRoomEffects(picks, scene) {
   const counts = {};
   for (const p of picks) counts[p.act] = (counts[p.act] ?? 0) + 1;
-  const holds = (when) => !when || inRange(counts[when.action] ?? 0, when);
+  const offered = new Set(sceneActions(scene?.acts).map((a) => a.id));
+  const holds = (when) => !when || ((offered.has(when.action) || (counts[when.action] ?? 0) > 0) && inRange(counts[when.action] ?? 0, when));
   const out = {
     enemyHp: 0, taken: 0, dmg: 0, def: {}, heal: 0, reward: 0, cancelModifier: false, firstStrike: false,
     secret: null, contrib: Object.fromEntries(picks.map((p) => [p.userId, []])), global: [],
@@ -440,8 +442,8 @@ export function collectRoomEffects(picks, scene) {
 function resolveRoom(s, now, events, byDeadline) {
   const rng = makeRng(s);
   const k = s.step;
-  const n = Math.max(1, s.players.length);
-  const picks = s.players.map((p) => ({ userId: p.id, arch: p.arch, act: p.roomAct ?? DEFAULT_ROOM_ACTION, auto: !p.roomAct }));
+  const n = Math.max(1, s.players.filter((p) => !p.sitOut && p.hp > 0).length);
+  const picks = s.players.filter((p) => !p.sitOut).map((p) => ({ userId: p.id, arch: p.arch, act: p.roomAct ?? DEFAULT_ROOM_ACTION, auto: !p.roomAct }));
   const fxr = collectRoomEffects(picks, s.scene);
   const mod = fxr.cancelModifier ? {} : MODIFIERS[s.scene.modifier].effects;
   const roomFx = {
@@ -461,9 +463,11 @@ function resolveRoom(s, now, events, byDeadline) {
     rng, ticks: LIMITS.ticksPerFight, partySize: n,
   });
   const fighters = applyFight(s, res, false);
+  const acts = sceneActions(s.scene.acts);
   for (const f of fighters) {
     const pk = picks.find((x) => x.userId === f.user_id);
-    f.act = pk.act; f.act_auto = pk.auto;
+    f.act = pk?.act ?? null; f.act_auto = pk?.auto ?? false;
+    f.act_label = pk ? (acts.find((a) => a.id === pk.act)?.label ?? ROOM_ACTIONS[pk.act]?.label ?? null) : null;
     f.contrib = fxr.contrib[f.user_id] ?? [];
   }
   const outcome = res.won ? 'WIN' : 'LOSS';
@@ -474,23 +478,28 @@ function resolveRoom(s, now, events, byDeadline) {
   // для GM и хроники: «маршрут» комнаты одним id из старого набора вариантов
   const has = (a) => picks.some((x) => x.act === a);
   const choiceId = fxr.secret ? 'SNEAK' : has('PICK_LOCK') ? 'LOOT' : has('COVER') ? 'SAFE' : 'RUSH';
+  // «маршрут» в хронике: тайный путь, иначе самое популярное действие комнаты под её названием
+  const tally = {}; for (const x of picks) if (!x.auto) tally[x.act] = (tally[x.act] ?? 0) + 1;
+  const topAct = Object.entries(tally).sort((a, b) => b[1] - a[1])[0]?.[0];
+  const routeLabel = fxr.secret ?? (topAct ? acts.find((a) => a.id === topAct)?.label : null) ?? null;
 
   const report = {
-    phase: 'ROOM', step: k, outcome, choice_id: choiceId, secret: fxr.secret, actions: Object.fromEntries(picks.map((x) => [x.userId, x.act])),
+    phase: 'ROOM', step: k, outcome, choice_id: choiceId, route_label: routeLabel, secret: fxr.secret, actions: Object.fromEntries(picks.map((x) => [x.userId, x.act])),
     global_effects: fxr.global, no_actions: picks.every((x) => x.auto),
     by_deadline: byDeadline, modifier_id: s.scene.modifier, modifier_cancelled: fxr.cancelModifier, scene_id: s.scene.sceneId, boss: null,
     reward_boss_dmg: reward, wiped: res.wiped, fighters,
     enemies: res.enemies.map((e) => ({ key: e.key, name: e.name, hp: e.hp, max_hp: e.maxHp })),
   };
   // Отдых после комнаты
-  for (const p of s.players) {
-    if (p.hp <= 0) p.hp = Math.round(p.maxHp * ROOM_RULES.reviveHpPct);
-    p.hp = Math.min(p.maxHp, p.hp + Math.round(p.maxHp * ROOM_RULES.restHealPct));
-  }
+  const revived = settleDowned(s, ROOM_RULES.reviveHpPct);
+  for (const p of s.players) if (p.hp > 0 && !revived.includes(p.id)) p.hp = Math.min(p.maxHp, p.hp + Math.round(p.maxHp * ROOM_RULES.restHealPct));
+  report.downed_next = s.players.filter((p) => p.sitOut).map((p) => p.id);
+  report.revived = revived;
   record(s, report, res.log, events, 'ROOM_RESOLVED');
+  if (s.players.every((p) => p.hp <= 0)) { finish(s, 'DEFEAT', now, events); return; }
   if (k < (s.rooms ?? LIMITS.rooms)) enterIntermission(s, { phase: 'ROOM', step: k + 1 }, now, events);
   else {
-    for (const p of s.players) p.hp = Math.min(p.maxHp, p.hp + Math.round(p.maxHp * ROOM_RULES.preBossHealPct));
+    for (const p of s.players) if (p.hp > 0) p.hp = Math.min(p.maxHp, p.hp + Math.round(p.maxHp * ROOM_RULES.preBossHealPct));
     enterIntermission(s, { phase: 'BOSS', step: 1 }, now, events);
   }
 }
@@ -524,10 +533,27 @@ function resolveBoss(s, now, events, byDeadline) {
     boss: { intent, hp_before: hpBefore, hp_after: b.hp, max_hp: b.maxHp, enraged: b.enraged, adds: b.adds || 0, adds_killed: res.enemies.filter((e) => e.isAdd && e.hp <= 0).length,
       adds_state: res.enemies.filter((e) => e.isAdd).map((e) => ({ hp: Math.max(0, e.hp), max_hp: e.maxHp })) },
   };
+  const revived = killed ? [] : settleDowned(s, BOSS.reviveHpPct);
+  report.downed_next = killed ? [] : s.players.filter((p) => p.sitOut).map((p) => p.id);
+  report.revived = revived;
   record(s, report, res.log, events, 'BOSS_ROUND_RESOLVED');
   if (killed) finish(s, 'VICTORY', now, events);
+  else if (s.players.every((p) => p.hp <= 0)) finish(s, 'DEFEAT', now, events);
   else if (r >= (s.bossRounds ?? LIMITS.bossRounds)) finish(s, 'DEFEAT', now, events);
   else enterIntermission(s, { phase: 'BOSS', step: r + 1 }, now, events);
+}
+
+/**
+ * Павший в раунде пропускает следующий (sitOut, 0 HP) и возвращается после него с reviveHpPct.
+ * Возвращает id воскресших. Если пали все, вызывающий завершает рейд поражением.
+ */
+function settleDowned(s, revivePct) {
+  const revived = [];
+  for (const p of s.players) {
+    if (p.sitOut) { p.sitOut = false; p.hp = Math.max(1, Math.round(p.maxHp * revivePct)); revived.push(p.id); }
+    else if (p.hp <= 0) { p.hp = 0; p.sitOut = true; }
+  }
+  return revived;
 }
 
 function record(s, report, log, events, type) {
@@ -594,7 +620,7 @@ function applyGmScene(s, g) {
   sc.title = g.title; sc.text = g.text;
   if (g.sceneId) sc.gmSceneId = g.sceneId;
   if (g.roast) sc.roast = g.roast;
-  const untouched = s.players.every((p) => !p.acted);
+  const untouched = s.players.every((p) => p.sitOut || !p.acted);
   if (untouched) {
     if (g.modifier) sc.modifier = g.modifier;
     if (g.choices) sc.choices = g.choices;

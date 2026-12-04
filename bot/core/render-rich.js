@@ -27,7 +27,7 @@ function systemLine(vm, opts) {
   else if (vm.phase === 'INTERMISSION') bits.push(`Дальше: ${vm.pause?.next ?? ''} · приняли ${vm.pause?.pressed ?? 0}/${vm.pause?.total ?? 0}`);
   else if (vm.phase === 'INTERMISSION') bits.push(`Дальше: ${vm.pause?.next ?? ''} · приняли ${vm.pause?.pressed ?? 0}/${vm.pause?.total ?? 0}`);
   else bits.push('Рейд окончен');
-  if (vm.deadline) bits.push(`⏳ ${formatDeadline(vm.deadline.at, opts.tzOffsetMin)}${vm.deadline.soft ? ' или когда сходят все' : ''}`);
+  if (vm.deadline) bits.push(`⏳ ${formatDeadline(vm.deadline.at, opts.tzOffsetMin, opts.tz)}${vm.deadline.soft ? ' или когда сходят все' : ''}`);
   if (vm.progress?.waitingFor.length) bits.push(`ждём: ${vm.progress.waitingFor.map(esc).join(', ')}`);
   if (vm.phase === 'LOBBY') bits.push('лидер жмёт «Старт»');
   if (vm.phase === 'SUMMARY') bits.push(vm.daily ? 'серия чата: /streak, рейд: /raid' : 'новый рейд: /raid');
@@ -40,7 +40,7 @@ function partyTable(vm) {
   const head = `<tr><th>Герой</th><th>HP</th><th>Стойка</th>${turn ? '<th>Ход</th>' : ''}</tr>`;
   const rows = vm.party.map((m) => `<tr><td>${m.emoji} ${m.isLeader ? '<b>' : ''}${esc(m.name)}${m.isLeader ? '</b> 👑' : ''}</td>`
     + `<td>${m.downed ? '💤 0' : `${bar(m.pct, 5)} ${m.hp}`}</td><td>${m.presetEmoji} ${esc(m.presetLabel)}</td>`
-    + `${turn ? `<td>${m.acted ? '✅' : '⌛'}</td>` : ''}</tr>`);
+    + `${turn ? `<td>${m.sitOut ? '💤' : m.acted ? '✅' : '⌛'}</td>` : ''}</tr>`);
   return `<table compact>${head}${rows.join('')}</table>`;
 }
 
@@ -57,7 +57,9 @@ export function renderBoardRich(vm, opts = {}) {
   // итог раунда уходит отдельной карточкой (см. phaseBanner в bot.js); на доске остаётся кнопка «📜 Итог»
   if (vm.last && (vm.phase === 'SUMMARY' || vm.phase === 'INTERMISSION')) {
     const roast = vm.roast ? `<br/>🎙 ${vm.voice === 'llm' ? '<b>Мастер:</b> ' : ''}<i>${esc(vm.roast)}</i>` : '';
-    out.push(`<blockquote expandable><b>📜 ${esc(vm.last.title)}</b><br/>${vm.last.lines.map(esc).join('<br/>')}${roast}</blockquote>`);
+    // в перерыве заголовок итога уже стоит в шапке доски: в цитате его не повторяем и не прячем под спойлер
+    const inBreak = vm.phase === 'INTERMISSION';
+    out.push(`<blockquote${inBreak ? '' : ' expandable'}>${inBreak ? '' : `<b>📜 ${esc(vm.last.title)}</b><br/>`}${vm.last.lines.map(esc).join('<br/>')}${roast}</blockquote>`);
     out.push('<hr/>');
   }
 
@@ -65,7 +67,7 @@ export function renderBoardRich(vm, opts = {}) {
   out.push(`<h3>${heading(vm)}</h3>`);
   if (vm.story && (vm.phase === 'LOBBY' || (vm.phase === 'ROOM' && vm.step === 1 && !vm.last))) out.push(`<blockquote>📖 <b>${esc(vm.story.title)}</b><br/>${esc(vm.story.hook)}</blockquote>`);
   if (vm.scene && vm.phase !== 'SUMMARY') {
-    out.push(`<blockquote>${vm.scene.voice === 'llm' ? '🎙 <b>Мастер:</b> ' : ''}<i>${esc(vm.scene.text)}</i></blockquote>`);
+    out.push(`<blockquote><i>${esc(vm.scene.text)}</i></blockquote>`);
     if (vm.scene.modifier.id !== 'MOD_NONE') out.push(p(`${vm.scene.modifier.icon ?? '🌀'} <b>${esc(vm.scene.modifier.label)}</b>: ${esc(vm.scene.modifier.desc)}`));
   }
   if (vm.phase === 'LOBBY') {
