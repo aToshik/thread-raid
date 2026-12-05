@@ -11,6 +11,7 @@ import {
   MODIFIERS, CHOICES, ENEMIES, ROOM_SCALE, ROOM_RULES, SCENES, BOSS, BOSS_INTENTS, ROASTS,
   SKILLS, SKILL_COOLDOWN_ROUNDS, addsHpOf, SKILL_NONE, TARGETS, ADDS, ROOM_ACTIONS, DEFAULT_ROOM_ACTION, SECRET_PATHS, ROOM_GLOBAL_EFFECTS, ROOM_REWARD, sceneActions,
 } from './content.js';
+import { heroMods, NEUTRAL_MODS, powerMult, normalizeProfile, xpForRaid } from './hero.js';
 
 export const PHASES = ['LOBBY', 'ROOM', 'BOSS', 'INTERMISSION', 'SUMMARY'];
 export const OUTCOMES = ['VICTORY', 'DEFEAT', 'CANCELLED'];
@@ -123,12 +124,12 @@ export function reduce(state, action, now) {
       if (s.phase === 'BOSS' || (s.phase === 'INTERMISSION' && s.next?.phase === 'BOSS')) return fail('WRONG_PHASE');
       if (me) {
         if (s.phase !== 'LOBBY') return fail('WRONG_PHASE'); // класс меняем только в лобби
-        Object.assign(me, newPlayer(uid, action.name ?? me.name, action.arch, s.hpBonusPct));
+        Object.assign(me, newPlayer(uid, action.name ?? me.name, action.arch, s.hpBonusPct, action.hero));
         events.push({ type: 'PLAYER_CHANGED_CLASS', userId: uid, arch: action.arch });
         return ok();
       }
       if (s.players.length >= LIMITS.maxPlayers) return fail('FULL');
-      s.players.push(newPlayer(uid, action.name, action.arch, s.hpBonusPct));
+      s.players.push(newPlayer(uid, action.name, action.arch, s.hpBonusPct, action.hero));
       if (!findPlayer(s, s.leaderId)) s.leaderId = uid; // вылазку дня открывает бот без лидера: им становится первый вступивший
       events.push({ type: 'PLAYER_JOINED', userId: uid, arch: action.arch, phase: s.phase });
       return ok();
@@ -267,12 +268,15 @@ export const nextDeadline = (state) => (isTerminal(state) ? null : state.deadlin
 
 // ---------------------------------------------------------------- фазы
 
-function newPlayer(id, name, arch, hpBonusPct = 0) {
+/** hero — профиль постоянного героя из хранилища бота (или ничего: тогда герой без развития). */
+function newPlayer(id, name, arch, hpBonusPct = 0, hero = null) {
   const a = ARCHETYPES[arch];
-  const hp = Math.round(a.hp * (1 + (hpBonusPct || 0)));
+  const prof = normalizeProfile(hero);
+  const mods = hero ? heroMods(prof, arch) : { ...NEUTRAL_MODS };
+  const hp = Math.round(a.hp * (1 + (hpBonusPct || 0)) * mods.hp);
   return {
     id, name: cleanName(name, id), arch, preset: DEFAULT_PRESET[arch],
-    hp, maxHp: hp, sitOut: false, acted: false, vote: null, roomAct: null, skill: null, skillCd: 0, target: 'BOSS',
+    lvl: prof.level, mods, hp, maxHp: hp, sitOut: false, acted: false, vote: null, roomAct: null, skill: null, skillCd: 0, target: 'BOSS',
     stats: { dmg: 0, bossDmg: 0, healed: 0, taken: 0, downs: 0 },
   };
 }
@@ -302,7 +306,7 @@ function openBoss(s, round, now, events, intent = null) {
   const rng = makeRng(s);
   const n = s.players.length;
   if (!s.boss) {
-    const maxHp = Math.round(BOSS.hpByParty[Math.min(n, BOSS.hpByParty.length - 1)] * (1 + s.buffs.bossHpPct) * (s.bossHpMult ?? 1));
+    const maxHp = Math.round(BOSS.hpByParty[Math.min(n, BOSS.hpByParty.length - 1)] * (1 + s.buffs.bossHpPct) * (s.bossHpMult ?? 1) * partyPower(s));
     const ab = ARCS[s.arc?.id]?.boss;
     s.boss = { name: ab?.name ?? BOSS.name, emoji: ab?.emoji ?? BOSS.emoji, addsName: ab?.adds ?? ADDS.name, hp: maxHp, maxHp, atk: BOSS.atkBase + BOSS.atkPerPlayer * n, def: BOSS.def, enraged: false, intent: null, adds: 0 };
   }
@@ -363,8 +367,11 @@ function resolvePhase(s, now, events, byDeadline) {
 }
 
 function heroesFromPlayers(s) {
-  return s.players.filter((p) => p.hp > 0).map((p) => ({ id: p.id, arch: p.arch, preset: p.preset, hp: p.hp, maxHp: p.maxHp, skill: p.skill, target: p.target }));
+  return s.players.filter((p) => p.hp > 0).map((p) => ({ id: p.id, arch: p.arch, preset: p.preset, hp: p.hp, maxHp: p.maxHp, skill: p.skill, target: p.target, mods: p.mods }));
 }
+
+/** Враги крепнут вместе с отрядом: 1 для героев без развития (см. hero.js). */
+const partyPower = (s) => powerMult(s.players.filter((p) => !p.sitOut).map((p) => p.mods ?? NEUTRAL_MODS));
 
 function applyFight(s, result, isBoss) {
   const fighters = [];
@@ -455,7 +462,7 @@ function resolveRoom(s, now, events, byDeadline) {
   const tmpl = ENEMIES[s.scene.enemy] ?? ENEMIES.RAT;
   const scale = ROOM_SCALE ** (k - 1);
   const enemies = Array.from({ length: n }, (_, i) => {
-    const hp = Math.max(1, Math.round(tmpl.hp * scale * roomFx.enemy_hp_mult));
+    const hp = Math.max(1, Math.round(tmpl.hp * scale * roomFx.enemy_hp_mult * partyPower(s)));
     return { key: `E${i + 1}`, name: tmpl.name, hp, maxHp: hp, atk: Math.round(tmpl.atk * scale), def: tmpl.def, isBoss: false };
   });
   if (fxr.heal) for (const p of s.players) if (p.hp > 0) p.hp = Math.min(p.maxHp, p.hp + Math.round(p.maxHp * fxr.heal));
@@ -573,8 +580,12 @@ function finish(s, outcome, now, events) {
   const table = s.players.map((p) => ({
     user_id: p.id, name: p.name, archetype: p.arch,
     dmg: p.stats.dmg, boss_dmg: p.stats.bossDmg, healed: p.stats.healed, taken: p.stats.taken, downs: p.stats.downs,
+    lvl: p.lvl ?? 1,
     score: p.stats.bossDmg * 2 + (p.stats.dmg - p.stats.bossDmg) + p.stats.healed + Math.round(p.stats.taken / 2),
   })).sort((a, b) => b.score - a.score);
+  const maxScore = Math.max(0, ...table.map((r) => r.score));
+  const roomsWon = s.history.filter((r) => r.phase === 'ROOM' && r.outcome === 'WIN').length;
+  for (const r of table) r.xp = xpForRaid(r, { outcome, roomsWon, isMvp: r === table[0], maxScore });
   s.summary = {
     outcome, boss_hp_left: s.boss ? s.boss.hp : null, boss_max_hp: s.boss ? s.boss.maxHp : null,
     rooms_won: s.history.filter((r) => r.phase === 'ROOM' && r.outcome === 'WIN').length,

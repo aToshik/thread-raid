@@ -6,3 +6,4 @@ export { renderBoardHtml, renderPersonalHtml, renderWidgetCaption, bar, formatDe
 export { simulateFight, combineEffects } from './combat.js';
 export * as content from './content.js';
 export { ARCS, ARC_IDS, storyContext, buildStory, beatLine, pickArcId } from './arcs.js';
+export { newProfile, normalizeProfile, addXp, xpToNext, xpForRaid, learnPerk, canLearnPerk, respecProfile, heroMods, perkPointsFree } from './hero.js';
