@@ -44,11 +44,6 @@ function partyTable(vm) {
   return `<table compact>${head}${rows.join('')}</table>`;
 }
 
-/** Стойки как бафы: что даёт и чем платишь. */
-function stanceList() {
-  return `<ul>${Object.values(content.PRESETS).map((x) => `<li>${x.emoji} <b>${esc(x.label)}</b>: ${esc(x.hint)}</li>`).join('')}</ul>`;
-}
-
 /** @returns {string} html для rich_message */
 export function renderBoardRich(vm, opts = {}) {
   const out = [];
@@ -66,10 +61,8 @@ export function renderBoardRich(vm, opts = {}) {
   // 2. Что происходит. Завязка сюжета висит в лобби и в первой комнате
   out.push(`<h3>${heading(vm)}</h3>`);
   if (vm.story && (vm.phase === 'LOBBY' || (vm.phase === 'ROOM' && vm.step === 1 && !vm.last))) out.push(`<blockquote>📖 <b>${esc(vm.story.title)}</b><br/>${esc(vm.story.hook)}</blockquote>`);
-  if (vm.scene && vm.phase !== 'SUMMARY') {
-    out.push(`<blockquote><i>${esc(vm.scene.text)}</i></blockquote>`);
-    if (vm.scene.modifier.id !== 'MOD_NONE') out.push(p(`${vm.scene.modifier.icon ?? '🌀'} <b>${esc(vm.scene.modifier.label)}</b>: ${esc(vm.scene.modifier.desc)}`));
-  }
+  // Сцена в том же порядке, что в виджете: враги и HP, отряд, знамение или текст сцены, потом одна кнопка «Действие»
+  if (vm.scene?.enemy && vm.phase === 'ROOM') out.push(p(`${esc(vm.scene.enemy.emoji).repeat(Math.min(vm.scene.enemy.count, 4))} <b>${esc(vm.scene.enemy.name)}</b> ×${vm.scene.enemy.count}`));
   if (vm.phase === 'LOBBY') {
     out.push(p(vm.daily
       ? `Одна общая вылазка в сутки: у всех чатов те же комнаты и тот же босс. ${vm.limits.rooms} комнаты и мини-босс, минут на 10. Выберите класс:`
@@ -78,18 +71,14 @@ export function renderBoardRich(vm, opts = {}) {
   }
   if (vm.boss && vm.phase !== 'LOBBY') {
     out.push(p(`${vm.boss.emoji ?? '💀'} <b>${esc(vm.boss.name)}</b> ${bar(vm.boss.pct)} ${vm.boss.hp}/${vm.boss.maxHp}${vm.boss.enraged ? ' 🔥 ярость' : ''}`));
-    if (vm.boss.intent) out.push(p(`⚠️ Готовит <b>«${esc(vm.boss.intent.label)}»</b>: <i>${esc(vm.boss.intent.omen)}</i>`));
-    if (vm.boss.adds) out.push(p(`🦴 ${vm.boss.adds.count} × ${esc(vm.boss.adds.name)}, по ${vm.boss.adds.hp} HP: пока живы, босс прикрыт щитом (${vm.boss.adds.shield} урона). Срубите их, и щит спадёт`));
+    if (vm.boss.adds) out.push(p(`🦴 ${esc(vm.boss.adds.name)}: ${vm.boss.adds.hps.filter((x) => x > 0).map((x) => `${bar(Math.round((x / vm.boss.adds.maxHp) * 100), 3)} ${x}`).join(' · ')}<br/><i>пока живы, босс прикрыт щитом (${vm.boss.adds.shield} урона)</i>`));
   }
   if (vm.phase !== 'SUMMARY') out.push(partyTable(vm));
-  if (vm.vote) {
-    out.push(p('<b>Куда идём?</b>'));
-    out.push(`<ul>${vm.vote.options.map((o) => `<li><b>${o.key} · ${esc(o.label)}</b>: ${esc(o.hint)}</li>`).join('')}</ul>`);
-  }
-  if (vm.phase === 'BOSS' || vm.phase === 'LOBBY') {
-    out.push(p(vm.phase === 'BOSS' ? '<b>Твой ход:</b> «⚙️ Мой ход»: стойка, приём класса и цель. Потом «✅ Готов»' : '<b>Стойки</b> (меняются в любой момент кнопкой «⚙️ Мой герой»):'));
-    out.push(stanceList());
-  }
+  if (vm.boss?.intent) out.push(`<blockquote>⚠️ <b>«${esc(vm.boss.intent.label)}»</b><br/><i>${esc(vm.boss.intent.omen)}</i></blockquote>`);
+  else if (vm.scene && vm.phase !== 'SUMMARY') out.push(`<blockquote><i>${esc(vm.scene.text)}</i></blockquote>`);
+  if (vm.scene && vm.phase !== 'SUMMARY' && vm.scene.modifier.id !== 'MOD_NONE') out.push(p(`${vm.scene.modifier.icon ?? '🌀'} <b>${esc(vm.scene.modifier.label)}</b>: ${esc(vm.scene.modifier.desc)}`));
+  if (vm.phase === 'ROOM' || vm.phase === 'BOSS') out.push(p(`<b>⚔️ Действие</b>: ${vm.phase === 'ROOM' ? 'что делаешь в комнате' : 'приём, цель и стойка, потом «✅ Готов»'}. Меню видишь только ты`));
+  if (vm.phase === 'LOBBY') out.push(p('Стойку и героя можно сменить в любой момент: «⚙️ Мой герой»'));
   if ((vm.buffs.bossDmgPct || vm.buffs.bossHpPct) && vm.phase !== 'SUMMARY') {
     const b = [];
     if (vm.buffs.bossDmgPct) b.push(`урон по боссу +${vm.buffs.bossDmgPct}%`);
