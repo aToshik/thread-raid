@@ -119,3 +119,46 @@ test('XP за рейд: победа, MVP и вклад; отмена не да�
   assert.equal(s.summary.table[0].xp, 0);
   assert.equal(s.summary.table[0].lvl, 3);
 });
+
+// ---------------------------------------------------------------- приёмы 3 и 4
+import { SKILLS, SKILL_UNLOCK } from '../src/content.js';
+
+function bossLobby(level) {
+  let s = createMatch({ matchId: 'm', leaderId: 'a', seed: 's', now: T0 });
+  s = reduce(s, { type: 'JOIN', userId: 'a', name: 'A', arch: 'GUARD', hero: profile(level) }, T0).state;
+  s.phase = 'BOSS'; s.step = 1; s.phaseSeq = 5; // перепрыгиваем в бой: SKILL проверяется только по фазе и уровню
+  return s;
+}
+
+test('приёмы 3 и 4 закрыты уровнем героя', () => {
+  assert.equal(reduce(bossLobby(2), { type: 'SKILL', userId: 'a', slot: '3' }, T0).error.code, 'LOCKED');
+  assert.equal(reduce(bossLobby(3), { type: 'SKILL', userId: 'a', slot: '3' }, T0).error, null);
+  assert.equal(reduce(bossLobby(5), { type: 'SKILL', userId: 'a', slot: '4' }, T0).error.code, 'LOCKED');
+  assert.equal(reduce(bossLobby(6), { type: 'SKILL', userId: 'a', slot: '4' }, T0).error, null);
+  assert.equal(reduce(bossLobby(1), { type: 'SKILL', userId: 'a', slot: '1' }, T0).error, null);
+});
+
+test('у каждого класса 4 приёма, слоты и открытие по уровню описаны', () => {
+  for (const list of Object.values(SKILLS)) {
+    assert.deepEqual(list.map((x) => x.slot), ['1', '2', '3', '4']);
+    for (const x of list) assert.ok(SKILL_UNLOCK[x.slot] >= 1);
+  }
+});
+
+test('новые приёмы работают в бою', () => {
+  const run = (arch, skill, extra = {}) => {
+    const heroes = [
+      { id: 'h', arch, preset: 'AGGRO', hp: 400, maxHp: 400, skill, target: 'BOSS' },
+      { id: 'w', arch: 'GUARD', preset: 'DEFEND', hp: 200, maxHp: 400, skill: null, target: 'BOSS' },
+    ];
+    const enemies = [{ key: 'BOSS', name: 'b', hp: 3000, maxHp: 3000, atk: 40, def: 3, isBoss: true, ...extra }];
+    return simulateFight({ heroes, enemies, effects: [], rng: makeRng({ rng: 11 }), ticks: 5 });
+  };
+  const plain = run('GUARD', null);
+  assert.ok(run('GUARD', 'BASH').stats.h.taken + run('GUARD', 'BASH').stats.w.taken < plain.stats.h.taken + plain.stats.w.taken);
+  assert.ok(run('GUARD', 'FORT').stats.h.taken < plain.stats.h.taken);
+  assert.ok(run('BLADE', 'POISON').stats.h.dmg > run('BLADE', null).stats.h.dmg);
+  assert.ok(run('BLADE', 'EXEC', { hp: 1000 }).stats.h.dmg > run('BLADE', null, { hp: 1000 }).stats.h.dmg);
+  assert.ok(run('SPARK', 'SMITE').stats.h.dmg > run('SPARK', null).stats.h.dmg * 1.5);
+  assert.ok(run('SPARK', 'GRACE').stats.h.healed > run('SPARK', null).stats.h.healed);
+});

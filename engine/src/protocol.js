@@ -21,7 +21,7 @@ const COMMANDS = {
   O: { action: 'ROOM_ACT', arg: (c) => ({ act: c }) }, // действие в комнате: arg = id из ROOM_ACTIONS (движок проверяет)
   R: { action: 'READY' },
   N: { action: 'NEXT' }, // «▶ Дальше» в перерыве между раундами
-  K: { action: 'SKILL', arg: (c) => ({ slot: c === '0' || c === '1' || c === '2' ? c : undefined }) },
+  K: { action: 'SKILL', arg: (c) => ({ slot: '01234'.includes(c) && c.length === 1 ? c : undefined }) },
   G: { action: 'TARGET', arg: (c) => ({ target: TARGET_BY_CODE[c] }) },
   M: { ui: 'MENU' }, // открыть личное эфемерное меню (класс, пресет)
   I: { ui: 'LAST' }, // всплывашка с итогом последней фазы

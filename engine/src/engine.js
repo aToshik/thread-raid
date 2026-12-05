@@ -9,7 +9,7 @@ import { simulateFight } from './combat.js';
 import {
   SCHEMA_VERSION, ENGINE_VERSION, MODES, LIMITS, ARCHETYPES, PRESETS, DEFAULT_PRESET,
   MODIFIERS, CHOICES, ENEMIES, ROOM_SCALE, ROOM_RULES, SCENES, BOSS, BOSS_INTENTS, ROASTS,
-  SKILLS, SKILL_COOLDOWN_ROUNDS, addsHpOf, SKILL_NONE, TARGETS, ADDS, ROOM_ACTIONS, DEFAULT_ROOM_ACTION, SECRET_PATHS, ROOM_GLOBAL_EFFECTS, ROOM_REWARD, sceneActions,
+  SKILLS, SKILL_UNLOCK, SKILL_COOLDOWN_ROUNDS, addsHpOf, SKILL_NONE, TARGETS, ADDS, ROOM_ACTIONS, DEFAULT_ROOM_ACTION, SECRET_PATHS, ROOM_GLOBAL_EFFECTS, ROOM_REWARD, sceneActions,
 } from './content.js';
 import { heroMods, NEUTRAL_MODS, powerMult, normalizeProfile, xpForRaid } from './hero.js';
 
@@ -28,6 +28,7 @@ export const ERRORS = {
   NOT_ENOUGH: 'Нужен хотя бы один игрок',
   BAD_GM: 'Ответ GM не прошёл проверку',
   DOWNED: 'Герой пал и пропускает этот раунд',
+  LOCKED: 'Этот приём откроется с более высоким уровнем героя',
   COOLDOWN: 'Приём ещё перезаряжается, он вернётся в следующем раунде',
 };
 
@@ -170,6 +171,7 @@ export function reduce(state, action, now) {
       else {
         const sk = SKILLS[me.arch].find((x) => x.slot === slot);
         if (!sk) return fail('BAD_ARG');
+        if ((me.lvl ?? 1) < (SKILL_UNLOCK[sk.slot] ?? 1)) return fail('LOCKED');
         if (me.skillCd > 0) return fail('COOLDOWN');
         me.skill = sk.id;
       }
