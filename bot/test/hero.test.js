@@ -153,3 +153,37 @@ test('после рейда герои получают XP, золото и др
   await h.bot.sweep();
   assert.equal((await h.store.getHero('11')).gold, gold, 'повторно не начисляется');
 });
+
+test('меню героя: устаревшее эфемерное и лимит правок объясняются игроку, а не молчат', async () => {
+  const calls = [];
+  let fail = null;
+  const api = async (method, params) => {
+    calls.push({ method, params });
+    if (method === 'editEphemeralMessageText' && fail) return { ok: false, error_code: fail.code, description: fail.description };
+    if (/^send/.test(method)) return { ok: true, result: { message_id: 1, chat: { id: params.chat_id } } };
+    return { ok: true, result: true };
+  };
+  const store = createMemoryStore();
+  const bot = createBot({ api, store, now: () => 1e12, log: () => {}, botUsername: 'b' });
+  await bot.handleUpdate({ update_id: 1, message: { message_id: 1, from: users[0], chat: { id: CHAT, type: 'group' }, text: '/raid' } });
+  const click = (data) => bot.handleUpdate({ update_id: 2, callback_query: { id: 'x', from: users[0], data, message: { message_id: 1, chat: { id: CHAT }, ephemeral_message_id: 9 } } });
+  fail = { code: 400, description: 'Bad Request: MESSAGE_NOT_FOUND' };
+  await click('h:s');
+  const a = calls.filter((c) => c.method === 'answerCallbackQuery').pop();
+  assert.match(a.params.text, /устарело/);
+  fail = { code: 429, description: 'Too Many Requests' };
+  await click('h:s');
+  assert.match(calls.filter((c) => c.method === 'answerCallbackQuery').pop().params.text, /лимит правок/);
+});
+
+test('/raid уступает дорогу вылазке дня в лобби и не сжигает день', async () => {
+  const h = harness();
+  await h.msg(users[0], '/daily');
+  let r = await h.row();
+  assert.equal(r.state.mode, 'SORTIE');
+  await h.msg(users[0], '/raid');
+  r = await h.row();
+  assert.equal(r.state.mode, 'FAST', 'начался обычный рейд');
+  assert.notEqual(r.state.phase, 'SUMMARY');
+  assert.equal(r.daily.lastDay ?? null, null, 'день вылазки не потрачен');
+});
