@@ -106,18 +106,26 @@ export const COUNTER_BONUS = { out: 1.2, in: 0.8 };
  * Эффекты считает combat.js по полю fx.
  */
 export const SKILL_COOLDOWN_ROUNDS = 1;
+/** Приёмы 3 и 4 открываются уровнем героя (hero.js); первые два есть у всех. */
+export const SKILL_UNLOCK = { '1': 1, '2': 1, '3': 3, '4': 6 };
 export const SKILLS = {
   GUARD: [
     { id: 'TAUNT', slot: '1', emoji: '🛡', label: 'Заслон', fx: 'taunt', desc: 'все удары врагов идут в тебя, но урон по тебе −40%' },
     { id: 'RALLY', slot: '2', emoji: '📯', label: 'Боевой клич', fx: 'rally', desc: 'весь отряд бьёт на 15% сильнее' },
+    { id: 'BASH', slot: '3', emoji: '💥', label: 'Оглушающий удар', fx: 'stun', desc: 'в первые 2 такта враги бьют вполсилы' },
+    { id: 'FORT', slot: '4', emoji: '🏯', label: 'Несокрушимость', fx: 'fortress', desc: 'щит на 35% твоего HP в начале боя и лечение на 10% HP на 3-м такте' },
   ],
   BLADE: [
     { id: 'RUSH', slot: '1', emoji: '⚡', label: 'Рывок', fx: 'rush', desc: 'первые 2 такта удар ×1.7 и мимо брони, но по тебе +25% урона весь раунд' },
     { id: 'SMOKE', slot: '2', emoji: '🌫', label: 'Дымовая завеса', fx: 'smoke', desc: 'каждый третий удар врагов по отряду уходит в молоко' },
+    { id: 'POISON', slot: '3', emoji: '🧪', label: 'Яд на клинках', fx: 'poison', desc: 'в конце каждого такта враги теряют 3% своего HP, броня не спасает' },
+    { id: 'EXEC', slot: '4', emoji: '☠️', label: 'Казнь', fx: 'execute', desc: 'удар ×2.2 по врагам с HP ниже 40%' },
   ],
   SPARK: [
     { id: 'WARD', slot: '1', emoji: '🔆', label: 'Святой щит', fx: 'ward', desc: 'в начале боя все получают щит на 20% своего HP' },
     { id: 'HOPE', slot: '2', emoji: '🙏', label: 'Свет надежды', fx: 'hope', desc: 'на 3-м такте отряд лечится на 18% HP, упавшие встают' },
+    { id: 'SMITE', slot: '3', emoji: '🌩', label: 'Кара небес', fx: 'smite', desc: 'твой урон ×1.8 весь раунд' },
+    { id: 'GRACE', slot: '4', emoji: '🕊', label: 'Благодать', fx: 'grace', desc: 'на 2-м такте отряд лечится на 12% HP и получает щит на 10% HP' },
   ],
 };
 export const SKILL_NONE = '0';

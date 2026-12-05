@@ -1,6 +1,6 @@
 // Слой представления. Движок ничего не знает о Telegram: отсюда выходит BoardViewModel,
 // а рендереры (rich-сообщение, HTML-виджет, простой текст) превращают его в конкретный формат.
-import { ARCHETYPES, PRESETS, MODIFIERS, CHOICES, BOSS_INTENTS, LIMITS, SKILLS, TARGETS, ADDS, addsHpOf, ENEMIES, ROOM_ACTIONS, DEFAULT_ROOM_ACTION, SECRET_PATHS, sceneActions } from './content.js';
+import { ARCHETYPES, PRESETS, MODIFIERS, CHOICES, BOSS_INTENTS, LIMITS, SKILLS, TARGETS, ADDS, addsHpOf, ENEMIES, ROOM_ACTIONS, SKILL_UNLOCK, DEFAULT_ROOM_ACTION, SECRET_PATHS, sceneActions } from './content.js';
 import { arcSecret, arcOmen, beatLine, ARCS } from './arcs.js';
 import { encodeButton, utf8Bytes } from './protocol.js';
 
@@ -176,7 +176,8 @@ export function buildPersonalViewModel(s, userId) {
     `Стойка сейчас: ${cur.emoji} ${cur.label}`,
     ...Object.values(PRESETS).map((p) => `${p.emoji} ${p.label}: ${p.desc} (${p.hint})`),
   ];
-  const skills = SKILLS[me.arch];
+  const skills = SKILLS[me.arch].filter((x) => (me.lvl ?? 1) >= (SKILL_UNLOCK[x.slot] ?? 1));
+  const lockedNext = SKILLS[me.arch].find((x) => (me.lvl ?? 1) < (SKILL_UNLOCK[x.slot] ?? 1));
   const curSkill = skills.find((x) => x.id === me.skill) ?? null;
   if (s.phase === 'ROOM') {
     lines.push('', 'Что делаешь в комнате? Исход складывается из выбора всех, кто сходил:');
@@ -190,6 +191,7 @@ export function buildPersonalViewModel(s, userId) {
     if (s.boss?.intent) lines.push('', `💀 ${BOSS_INTENTS[s.boss.intent].omen}`);
     lines.push('', `Приём: ${curSkill ? `${curSkill.emoji} ${curSkill.label}` : 'не выбран'}${me.skillCd > 0 ? ' (⏳ приёмы отдыхают в этом раунде)' : ''}`);
     for (const x of skills) lines.push(`${x.emoji} ${x.label}: ${x.desc}`);
+    if (lockedNext) lines.push(`🔒 Ещё приём откроется на ${SKILL_UNLOCK[lockedNext.slot]} уровне героя.`);
     lines.push('После приёма он отдыхает раунд: решай, тратить сейчас или поберечь.');
     lines.push('', `Цель: ${TARGETS[me.target].emoji} ${TARGETS[me.target].label}`);
     for (const t of Object.values(TARGETS)) lines.push(`${t.emoji} ${t.label}: ${t.desc}`);
@@ -203,10 +205,9 @@ export function buildPersonalViewModel(s, userId) {
     buttons.push(sceneActions(s.scene?.acts, me.arch).map((a) => b(`${me.roomAct === a.id ? '● ' : ''}${a.emoji} ${a.label}`, 'O', a.id)));
   }
   if (s.phase === 'BOSS') {
-    buttons.push([
-      ...skills.map((x) => b(`${x.id === me.skill ? '● ' : ''}${me.skillCd > 0 ? '⏳ ' : ''}${x.emoji} ${x.label}`, 'K', x.slot)),
-      b(`${!me.skill ? '● ' : ''}Без приёма`, 'K', '0'),
-    ]);
+    const sb = skills.map((x) => b(`${x.id === me.skill ? '● ' : ''}${me.skillCd > 0 ? '⏳ ' : ''}${x.emoji} ${x.label}`, 'K', x.slot));
+    sb.push(b(`${!me.skill ? '● ' : ''}Без приёма`, 'K', '0'));
+    for (let i = 0; i < sb.length; i += 3) buttons.push(sb.slice(i, i + 3));
     buttons.push(Object.values(TARGETS).map((t) => b(`${t.code === TARGETS[me.target].code ? '● ' : ''}${t.emoji} ${t.label}`, 'G', t.code)));
     buttons.push([b(me.acted ? '✅ Готов (жду остальных)' : '✅ Готов', 'R')]);
   }

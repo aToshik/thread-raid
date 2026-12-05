@@ -67,6 +67,7 @@ export function simulateFight({ heroes, enemies, effects, rng, ticks, intent = n
 
   // Святой щит
   if (has('ward')) for (const h of alive(H)) h.shield = Math.round(h.maxHp * 0.2);
+  for (const h of alive(H)) if (h.fx === 'fortress') h.shield += Math.round(h.maxHp * 0.35);
   for (const h of alive(H)) if (h.mods.shield > 0) h.shield += Math.round(h.maxHp * h.mods.shield);
 
   const heroAct = (h, t) => {
@@ -97,6 +98,8 @@ export function simulateFight({ heroes, enemies, effects, rng, ticks, intent = n
     let base = a.atk * h.mods.atk * p.atk * archMult(fx.dmg, h.arch) * (countered ? COUNTER_BONUS.out : 1) * rng.spread();
     if (rush) base *= 1.7;
     if (has('rally')) base *= 1.15;
+    if (h.fx === 'smite') base *= 1.8;
+    if (h.fx === 'execute' && target.hp < target.maxHp * 0.4) base *= 2.2;
     if (target.isBoss && E.some((e) => e.isAdd && e.hp > 0)) base *= ADDS.shieldedBossTaken;
     let crit = false;
     const critChance = (h.arch === 'BLADE' ? 0.2 : 0) + h.mods.crit;
@@ -125,6 +128,7 @@ export function simulateFight({ heroes, enemies, effects, rng, ticks, intent = n
       if (countered) base *= COUNTER_BONUS.in;
       if (target.fx === 'taunt') base *= 0.6;
       if (target.fx === 'rush') base *= 1.25;
+      if (has('stun') && t <= 2) base *= 0.5;
       base *= target.mods.taken;
       const def = ARCHETYPES[target.arch].def * target.mods.def * p.def * archMult(fx.def, target.arch);
       const dmg = Math.max(1, Math.round(base) - Math.round(def));
@@ -136,7 +140,21 @@ export function simulateFight({ heroes, enemies, effects, rng, ticks, intent = n
   };
 
   for (let t = 1; t <= ticks; t++) {
+    if (t === 2) {
+      for (const caster of H.filter((x) => x.fx === 'grace' && x.hp > 0)) {
+        for (const h of alive(H)) {
+          const amt = Math.min(h.maxHp - h.hp, Math.round(h.maxHp * 0.12 * fx.heal * caster.mods.heal));
+          h.hp += amt; h.shield += Math.round(h.maxHp * 0.1);
+          if (amt > 0) { stats[caster.id].healed += amt; log.push({ t, kind: 'heal', src: caster.id, dst: h.id, amount: amt }); }
+        }
+      }
+    }
     if (t === 3) {
+      for (const h of alive(H)) if (h.fx === 'fortress') {
+        const amt = Math.min(h.maxHp - h.hp, Math.round(h.maxHp * 0.1 * fx.heal));
+        h.hp += amt; stats[h.id].healed += amt;
+        if (amt > 0) log.push({ t, kind: 'heal', src: h.id, dst: h.id, amount: amt });
+      }
       const caster = H.find((h) => h.fx === 'hope' && h.hp > 0);
       if (caster) {
         for (const h of H) {
@@ -154,6 +172,15 @@ export function simulateFight({ heroes, enemies, effects, rng, ticks, intent = n
       else for (const e of E) { if (e.hp > 0 && !(boss && boss.hp <= 0)) enemyAct(e, t); }
       if (boss && !boss.enraged && boss.hp > 0 && boss.hp <= boss.maxHp * BOSS.enrageAt) {
         boss.enraged = true; log.push({ t, kind: 'enrage', dst: boss.key });
+      }
+    }
+    for (const h of alive(H)) {
+      if (h.fx !== 'poison') continue;
+      for (const e of alive(E)) {
+        const dmg = Math.min(e.hp, Math.max(1, Math.round(e.maxHp * 0.03)));
+        e.hp -= dmg; stats[h.id].dmg += dmg;
+        log.push({ t, kind: 'hit', src: h.id, dst: e.key, amount: dmg });
+        if (e.hp <= 0) { log.push({ t, kind: 'enemy_down', dst: e.key }); if (e.isAdd) stats[h.id].addsKilled++; }
       }
     }
     if (fightWon() || !alive(H).length) break;

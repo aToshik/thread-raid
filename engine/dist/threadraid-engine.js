@@ -160,18 +160,26 @@ const COUNTER_BONUS = { out: 1.2, in: 0.8 };
  * Эффекты считает combat.js по полю fx.
  */
 const SKILL_COOLDOWN_ROUNDS = 1;
+/** Приёмы 3 и 4 открываются уровнем героя (hero.js); первые два есть у всех. */
+const SKILL_UNLOCK = { '1': 1, '2': 1, '3': 3, '4': 6 };
 const SKILLS = {
   GUARD: [
     { id: 'TAUNT', slot: '1', emoji: '🛡', label: 'Заслон', fx: 'taunt', desc: 'все удары врагов идут в тебя, но урон по тебе −40%' },
     { id: 'RALLY', slot: '2', emoji: '📯', label: 'Боевой клич', fx: 'rally', desc: 'весь отряд бьёт на 15% сильнее' },
+    { id: 'BASH', slot: '3', emoji: '💥', label: 'Оглушающий удар', fx: 'stun', desc: 'в первые 2 такта враги бьют вполсилы' },
+    { id: 'FORT', slot: '4', emoji: '🏯', label: 'Несокрушимость', fx: 'fortress', desc: 'щит на 35% твоего HP в начале боя и лечение на 10% HP на 3-м такте' },
   ],
   BLADE: [
     { id: 'RUSH', slot: '1', emoji: '⚡', label: 'Рывок', fx: 'rush', desc: 'первые 2 такта удар ×1.7 и мимо брони, но по тебе +25% урона весь раунд' },
     { id: 'SMOKE', slot: '2', emoji: '🌫', label: 'Дымовая завеса', fx: 'smoke', desc: 'каждый третий удар врагов по отряду уходит в молоко' },
+    { id: 'POISON', slot: '3', emoji: '🧪', label: 'Яд на клинках', fx: 'poison', desc: 'в конце каждого такта враги теряют 3% своего HP, броня не спасает' },
+    { id: 'EXEC', slot: '4', emoji: '☠️', label: 'Казнь', fx: 'execute', desc: 'удар ×2.2 по врагам с HP ниже 40%' },
   ],
   SPARK: [
     { id: 'WARD', slot: '1', emoji: '🔆', label: 'Святой щит', fx: 'ward', desc: 'в начале боя все получают щит на 20% своего HP' },
     { id: 'HOPE', slot: '2', emoji: '🙏', label: 'Свет надежды', fx: 'hope', desc: 'на 3-м такте отряд лечится на 18% HP, упавшие встают' },
+    { id: 'SMITE', slot: '3', emoji: '🌩', label: 'Кара небес', fx: 'smite', desc: 'твой урон ×1.8 весь раунд' },
+    { id: 'GRACE', slot: '4', emoji: '🕊', label: 'Благодать', fx: 'grace', desc: 'на 2-м такте отряд лечится на 12% HP и получает щит на 10% HP' },
   ],
 };
 const SKILL_NONE = '0';
@@ -811,6 +819,7 @@ function simulateFight({ heroes, enemies, effects, rng, ticks, intent = null, pa
 
   // Святой щит
   if (has('ward')) for (const h of alive(H)) h.shield = Math.round(h.maxHp * 0.2);
+  for (const h of alive(H)) if (h.fx === 'fortress') h.shield += Math.round(h.maxHp * 0.35);
   for (const h of alive(H)) if (h.mods.shield > 0) h.shield += Math.round(h.maxHp * h.mods.shield);
 
   const heroAct = (h, t) => {
@@ -841,6 +850,8 @@ function simulateFight({ heroes, enemies, effects, rng, ticks, intent = null, pa
     let base = a.atk * h.mods.atk * p.atk * archMult(fx.dmg, h.arch) * (countered ? COUNTER_BONUS.out : 1) * rng.spread();
     if (rush) base *= 1.7;
     if (has('rally')) base *= 1.15;
+    if (h.fx === 'smite') base *= 1.8;
+    if (h.fx === 'execute' && target.hp < target.maxHp * 0.4) base *= 2.2;
     if (target.isBoss && E.some((e) => e.isAdd && e.hp > 0)) base *= ADDS.shieldedBossTaken;
     let crit = false;
     const critChance = (h.arch === 'BLADE' ? 0.2 : 0) + h.mods.crit;
@@ -869,6 +880,7 @@ function simulateFight({ heroes, enemies, effects, rng, ticks, intent = null, pa
       if (countered) base *= COUNTER_BONUS.in;
       if (target.fx === 'taunt') base *= 0.6;
       if (target.fx === 'rush') base *= 1.25;
+      if (has('stun') && t <= 2) base *= 0.5;
       base *= target.mods.taken;
       const def = ARCHETYPES[target.arch].def * target.mods.def * p.def * archMult(fx.def, target.arch);
       const dmg = Math.max(1, Math.round(base) - Math.round(def));
@@ -880,7 +892,21 @@ function simulateFight({ heroes, enemies, effects, rng, ticks, intent = null, pa
   };
 
   for (let t = 1; t <= ticks; t++) {
+    if (t === 2) {
+      for (const caster of H.filter((x) => x.fx === 'grace' && x.hp > 0)) {
+        for (const h of alive(H)) {
+          const amt = Math.min(h.maxHp - h.hp, Math.round(h.maxHp * 0.12 * fx.heal * caster.mods.heal));
+          h.hp += amt; h.shield += Math.round(h.maxHp * 0.1);
+          if (amt > 0) { stats[caster.id].healed += amt; log.push({ t, kind: 'heal', src: caster.id, dst: h.id, amount: amt }); }
+        }
+      }
+    }
     if (t === 3) {
+      for (const h of alive(H)) if (h.fx === 'fortress') {
+        const amt = Math.min(h.maxHp - h.hp, Math.round(h.maxHp * 0.1 * fx.heal));
+        h.hp += amt; stats[h.id].healed += amt;
+        if (amt > 0) log.push({ t, kind: 'heal', src: h.id, dst: h.id, amount: amt });
+      }
       const caster = H.find((h) => h.fx === 'hope' && h.hp > 0);
       if (caster) {
         for (const h of H) {
@@ -898,6 +924,15 @@ function simulateFight({ heroes, enemies, effects, rng, ticks, intent = null, pa
       else for (const e of E) { if (e.hp > 0 && !(boss && boss.hp <= 0)) enemyAct(e, t); }
       if (boss && !boss.enraged && boss.hp > 0 && boss.hp <= boss.maxHp * BOSS.enrageAt) {
         boss.enraged = true; log.push({ t, kind: 'enrage', dst: boss.key });
+      }
+    }
+    for (const h of alive(H)) {
+      if (h.fx !== 'poison') continue;
+      for (const e of alive(E)) {
+        const dmg = Math.min(e.hp, Math.max(1, Math.round(e.maxHp * 0.03)));
+        e.hp -= dmg; stats[h.id].dmg += dmg;
+        log.push({ t, kind: 'hit', src: h.id, dst: e.key, amount: dmg });
+        if (e.hp <= 0) { log.push({ t, kind: 'enemy_down', dst: e.key }); if (e.isAdd) stats[h.id].addsKilled++; }
       }
     }
     if (fightWon() || !alive(H).length) break;
@@ -936,7 +971,7 @@ const COMMANDS = {
   O: { action: 'ROOM_ACT', arg: (c) => ({ act: c }) }, // действие в комнате: arg = id из ROOM_ACTIONS (движок проверяет)
   R: { action: 'READY' },
   N: { action: 'NEXT' }, // «▶ Дальше» в перерыве между раундами
-  K: { action: 'SKILL', arg: (c) => ({ slot: c === '0' || c === '1' || c === '2' ? c : undefined }) },
+  K: { action: 'SKILL', arg: (c) => ({ slot: '01234'.includes(c) && c.length === 1 ? c : undefined }) },
   G: { action: 'TARGET', arg: (c) => ({ target: TARGET_BY_CODE[c] }) },
   M: { ui: 'MENU' }, // открыть личное эфемерное меню (класс, пресет)
   I: { ui: 'LAST' }, // всплывашка с итогом последней фазы
@@ -1020,6 +1055,7 @@ const ERRORS = {
   NOT_ENOUGH: 'Нужен хотя бы один игрок',
   BAD_GM: 'Ответ GM не прошёл проверку',
   DOWNED: 'Герой пал и пропускает этот раунд',
+  LOCKED: 'Этот приём откроется с более высоким уровнем героя',
   COOLDOWN: 'Приём ещё перезаряжается, он вернётся в следующем раунде',
 };
 
@@ -1162,6 +1198,7 @@ function reduce(state, action, now) {
       else {
         const sk = SKILLS[me.arch].find((x) => x.slot === slot);
         if (!sk) return fail('BAD_ARG');
+        if ((me.lvl ?? 1) < (SKILL_UNLOCK[sk.slot] ?? 1)) return fail('LOCKED');
         if (me.skillCd > 0) return fail('COOLDOWN');
         me.skill = sk.id;
       }
@@ -1830,7 +1867,8 @@ function buildPersonalViewModel(s, userId) {
     `Стойка сейчас: ${cur.emoji} ${cur.label}`,
     ...Object.values(PRESETS).map((p) => `${p.emoji} ${p.label}: ${p.desc} (${p.hint})`),
   ];
-  const skills = SKILLS[me.arch];
+  const skills = SKILLS[me.arch].filter((x) => (me.lvl ?? 1) >= (SKILL_UNLOCK[x.slot] ?? 1));
+  const lockedNext = SKILLS[me.arch].find((x) => (me.lvl ?? 1) < (SKILL_UNLOCK[x.slot] ?? 1));
   const curSkill = skills.find((x) => x.id === me.skill) ?? null;
   if (s.phase === 'ROOM') {
     lines.push('', 'Что делаешь в комнате? Исход складывается из выбора всех, кто сходил:');
@@ -1844,6 +1882,7 @@ function buildPersonalViewModel(s, userId) {
     if (s.boss?.intent) lines.push('', `💀 ${BOSS_INTENTS[s.boss.intent].omen}`);
     lines.push('', `Приём: ${curSkill ? `${curSkill.emoji} ${curSkill.label}` : 'не выбран'}${me.skillCd > 0 ? ' (⏳ приёмы отдыхают в этом раунде)' : ''}`);
     for (const x of skills) lines.push(`${x.emoji} ${x.label}: ${x.desc}`);
+    if (lockedNext) lines.push(`🔒 Ещё приём откроется на ${SKILL_UNLOCK[lockedNext.slot]} уровне героя.`);
     lines.push('После приёма он отдыхает раунд: решай, тратить сейчас или поберечь.');
     lines.push('', `Цель: ${TARGETS[me.target].emoji} ${TARGETS[me.target].label}`);
     for (const t of Object.values(TARGETS)) lines.push(`${t.emoji} ${t.label}: ${t.desc}`);
@@ -1857,10 +1896,9 @@ function buildPersonalViewModel(s, userId) {
     buttons.push(sceneActions(s.scene?.acts, me.arch).map((a) => b(`${me.roomAct === a.id ? '● ' : ''}${a.emoji} ${a.label}`, 'O', a.id)));
   }
   if (s.phase === 'BOSS') {
-    buttons.push([
-      ...skills.map((x) => b(`${x.id === me.skill ? '● ' : ''}${me.skillCd > 0 ? '⏳ ' : ''}${x.emoji} ${x.label}`, 'K', x.slot)),
-      b(`${!me.skill ? '● ' : ''}Без приёма`, 'K', '0'),
-    ]);
+    const sb = skills.map((x) => b(`${x.id === me.skill ? '● ' : ''}${me.skillCd > 0 ? '⏳ ' : ''}${x.emoji} ${x.label}`, 'K', x.slot));
+    sb.push(b(`${!me.skill ? '● ' : ''}Без приёма`, 'K', '0'));
+    for (let i = 0; i < sb.length; i += 3) buttons.push(sb.slice(i, i + 3));
     buttons.push(Object.values(TARGETS).map((t) => b(`${t.code === TARGETS[me.target].code ? '● ' : ''}${t.emoji} ${t.label}`, 'G', t.code)));
     buttons.push([b(me.acted ? '✅ Готов (жду остальных)' : '✅ Готов', 'R')]);
   }
@@ -2025,6 +2063,6 @@ function renderPersonalHtml(pvm) {
   };
 }
 
-const content = Object.freeze({ ENGINE_VERSION, SCHEMA_VERSION, MODES, LIMITS, ARCHETYPES, PRESETS, DEFAULT_PRESET, MODIFIERS, CHOICES, ENEMIES, ROOM_SCALE, ROOM_RULES, SCENES, BOSS_INTENTS, COUNTER_BONUS, SKILL_COOLDOWN_ROUNDS, SKILLS, SKILL_NONE, TARGETS, ADDS, BOSS, ROASTS, ROOM_OPS, ROOM_ACTIONS, ROOM_GLOBAL_EFFECTS, DEFAULT_ROOM_ACTION, ROOM_REWARD, SECRET_PATHS });
+const content = Object.freeze({ ENGINE_VERSION, SCHEMA_VERSION, MODES, LIMITS, ARCHETYPES, PRESETS, DEFAULT_PRESET, MODIFIERS, CHOICES, ENEMIES, ROOM_SCALE, ROOM_RULES, SCENES, BOSS_INTENTS, COUNTER_BONUS, SKILL_COOLDOWN_ROUNDS, SKILL_UNLOCK, SKILLS, SKILL_NONE, TARGETS, ADDS, BOSS, ROASTS, ROOM_OPS, ROOM_ACTIONS, ROOM_GLOBAL_EFFECTS, DEFAULT_ROOM_ACTION, ROOM_REWARD, SECRET_PATHS });
 g.ThreadRaid = Object.freeze({ createMatch, reduce, checkDeadlines, nextDeadline, validateGmScene, ERRORS, PHASES, OUTCOMES, buildBoardViewModel, buildPersonalViewModel, toWidgetData, WIDGET_ENUMS, encodeButton, decodeButton, buttonToAction, utf8Bytes, MAX_BYTES, renderBoardHtml, renderPersonalHtml, renderWidgetCaption, bar, formatDeadline, simulateFight, combineEffects, ARCS, ARC_IDS, storyContext, buildStory, beatLine, pickArcId, newProfile, normalizeProfile, addXp, xpToNext, xpForRaid, learnPerk, canLearnPerk, respecProfile, heroMods, perkPointsFree, content });
 })(typeof globalThis !== 'undefined' ? globalThis : this);
