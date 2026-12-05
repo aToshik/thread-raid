@@ -22,6 +22,7 @@ const COMMANDS = {
   R: { action: 'READY' },
   N: { action: 'NEXT' }, // «▶ Дальше» в перерыве между раундами
   K: { action: 'SKILL', arg: (c) => ({ slot: '01234'.includes(c) && c.length === 1 ? c : undefined }) },
+  U: { action: 'ITEM', arg: (c) => ({ slot: c === 'x' ? 'x' : /^[0-2]$/.test(c) ? Number(c) : undefined }) }, // расходник с пояса: 0..2, x = снять выбор
   G: { action: 'TARGET', arg: (c) => ({ target: TARGET_BY_CODE[c] }) },
   M: { ui: 'MENU' }, // открыть личное эфемерное меню (класс, пресет)
   I: { ui: 'LAST' }, // всплывашка с итогом последней фазы

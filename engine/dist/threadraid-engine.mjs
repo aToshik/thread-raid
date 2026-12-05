@@ -283,6 +283,198 @@ const SECRET_PATHS = {
   R07: { label: 'Обойти капли по карнизу', when: { action: 'SCOUT', min: 1 }, effects: [{ op: 'enemy_hp_mult', value: -0.06 }, { op: 'reward_add', value: 0.04 }] },
 };
 
+// ---- src/items.js
+// Шмотки, расходники, золото. Чистые функции над профилем героя (см. hero.js).
+// Профиль расширяется полями: gold, bag:[{id,t,r}], eq:{WEAPON,ARMOR,TRINKET → id|null}, stash:{CONS_ID:n}, belt:[CONS_ID], seq.
+// Все числа тут, чтобы крутить баланс.
+
+const BAG_CAP = 12;
+const BELT_SLOTS = 3;
+const SLOTS = { WEAPON: { emoji: '🗡', label: 'Оружие' }, ARMOR: { emoji: '🛡', label: 'Броня' }, TRINKET: { emoji: '📿', label: 'Талисман' } };
+/** units — множитель силы шаблона, sell — цена продажи, w — веса дропа в комнате и у босса. */
+const RARITY = {
+  C: { label: 'Обычное', emoji: '⚪', units: 1, sell: 10, room: 70, boss: 45 },
+  R: { label: 'Редкое', emoji: '🔵', units: 1.7, sell: 30, room: 27, boss: 42 },
+  E: { label: 'Эпическое', emoji: '🟣', units: 2.6, sell: 90, room: 3, boss: 13 },
+};
+/** fx — бонус на единицу силы; ключи те же, что у перков (hp, atk, def, taken, crit, heal, shield). */
+const ITEM_TEMPLATES = {
+  SWORD: { slot: 'WEAPON', emoji: '🗡', name: 'Меч', fx: { atk: 0.06 } },
+  AXE: { slot: 'WEAPON', emoji: '🪓', name: 'Топор', fx: { atk: 0.05, crit: 0.03 } },
+  STAFF: { slot: 'WEAPON', emoji: '🪄', name: 'Посох', fx: { atk: 0.04, heal: 0.05 } },
+  DAGGER: { slot: 'WEAPON', emoji: '🔪', name: 'Кинжал', fx: { atk: 0.04, crit: 0.05 } },
+  MAIL: { slot: 'ARMOR', emoji: '🛡', name: 'Кольчуга', fx: { def: 0.08, hp: 0.03 } },
+  PLATE: { slot: 'ARMOR', emoji: '🏰', name: 'Латы', fx: { def: 0.05, hp: 0.06 } },
+  ROBE: { slot: 'ARMOR', emoji: '👘', name: 'Мантия', fx: { hp: 0.05, taken: -0.02 } },
+  CLOAK: { slot: 'ARMOR', emoji: '🧥', name: 'Плащ', fx: { def: 0.04, taken: -0.03 } },
+  AMULET: { slot: 'TRINKET', emoji: '📿', name: 'Амулет', fx: { hp: 0.05, heal: 0.04 } },
+  RING: { slot: 'TRINKET', emoji: '💍', name: 'Кольцо', fx: { atk: 0.03, crit: 0.03 } },
+  RUNE: { slot: 'TRINKET', emoji: '🔮', name: 'Рунный камень', fx: { shield: 0.05, def: 0.03 } },
+  SIGIL: { slot: 'TRINKET', emoji: '🧿', name: 'Знак стража', fx: { taken: -0.03, atk: 0.02 } },
+  /** Премиум: покупается за Telegram Stars, в дроп не попадает. */
+  STAR_BLADE: { slot: 'WEAPON', emoji: '🌟', name: 'Клинок Звезды', fx: { atk: 0.08, crit: 0.04 }, premium: true },
+};
+const RARITY_PREFIX = { C: '', R: 'Закалённый ', E: 'Легендарный ' };
+
+/** Расходники. heal — доля maxHp сразу, fx — бонус на один бой. price: gold или stars. */
+const CONSUMABLES = {
+  FLASK_S: { emoji: '🧪', name: 'Малая банка HP', heal: 0.3, price: { gold: 25 }, desc: 'сразу лечит 30% HP' },
+  FLASK_L: { emoji: '⚗️', name: 'Большая банка HP', heal: 0.6, price: { gold: 60 }, desc: 'сразу лечит 60% HP' },
+  ELIX_ATK: { emoji: '🔥', name: 'Эликсир ярости', fx: { atk: 0.2 }, price: { gold: 45 }, desc: '+20% урона на один бой' },
+  ELIX_DEF: { emoji: '🛡', name: 'Эликсир стойкости', fx: { def: 0.25, taken: -0.1 }, price: { gold: 45 }, desc: '+25% защиты и −10% входящего урона на один бой' },
+  ELIX_CRIT: { emoji: '🎯', name: 'Эликсир меткости', fx: { crit: 0.15 }, price: { gold: 45 }, desc: '+15% шанс крита на один бой' },
+  ELIX_GREAT: { emoji: '🌟', name: 'Великий эликсир', fx: { atk: 0.2, def: 0.2, crit: 0.1, taken: -0.1 }, price: { stars: 25 }, premium: true, desc: '+20% урона, +20% защиты, +10% крита, −10% входящего на один бой' },
+};
+const SHOP = ['FLASK_S', 'FLASK_L', 'ELIX_ATK', 'ELIX_DEF', 'ELIX_CRIT', 'ELIX_GREAT', 'STAR_BLADE'];
+const STAR_PRICES = { STAR_BLADE: 50 };
+const STASH_CAP = 9; // на каждый вид
+const RESPEC_COST = 100;
+const GOLD_RULES = { perRoom: 15, win: 60, loss: 10, perBossRound: 5 };
+const DROP_RULES = { roomChance: 0.35 };
+
+const clampN = (x, lo, hi) => Math.max(lo, Math.min(hi, Math.floor(Number(x) || 0)));
+const EMPTY_EQ = () => ({ WEAPON: null, ARMOR: null, TRINKET: null });
+
+const emptyInventory = () => ({ gold: 0, bag: [], eq: EMPTY_EQ(), stash: {}, belt: [], seq: 0 });
+
+/** Вычищает инвентарь профиля от мусора. Возвращает только поля инвентаря. */
+function normalizeInventory(raw) {
+  const bag = [];
+  const ids = new Set();
+  for (const it of Array.isArray(raw?.bag) ? raw.bag : []) {
+    const t = ITEM_TEMPLATES[it?.t];
+    if (!t || !RARITY[it?.r] || typeof it.id !== 'string' || ids.has(it.id) || bag.length >= BAG_CAP + 3) continue;
+    ids.add(it.id); bag.push({ id: it.id, t: it.t, r: it.r });
+  }
+  const eq = EMPTY_EQ();
+  for (const slot of Object.keys(eq)) {
+    const it = bag.find((x) => x.id === raw?.eq?.[slot]);
+    if (it && ITEM_TEMPLATES[it.t].slot === slot) eq[slot] = it.id;
+  }
+  const stash = {};
+  for (const [id, n] of Object.entries(raw?.stash ?? {})) if (CONSUMABLES[id] && n > 0) stash[id] = clampN(n, 0, STASH_CAP);
+  const left = { ...stash };
+  const belt = [];
+  for (const id of Array.isArray(raw?.belt) ? raw.belt : []) {
+    if (belt.length >= BELT_SLOTS) break;
+    if (CONSUMABLES[id] && (left[id] ?? 0) > 0) { left[id]--; belt.push(id); }
+  }
+  return { gold: clampN(raw?.gold, 0, 1e9), bag, eq, stash, belt, seq: clampN(raw?.seq, 0, 1e9) };
+}
+
+const itemById = (inv, id) => inv.bag.find((x) => x.id === id) ?? null;
+const itemName = (it) => `${ITEM_TEMPLATES[it.t].emoji} ${RARITY_PREFIX[it.r]}${ITEM_TEMPLATES[it.t].name}`;
+/** Бонусы предмета: fx шаблона × units редкости. */
+function itemFx(it) {
+  const u = RARITY[it.r].units;
+  return Object.fromEntries(Object.entries(ITEM_TEMPLATES[it.t].fx).map(([k, v]) => [k, Math.round(v * u * 1e4) / 1e4]));
+}
+const itemDesc = (it) => {
+  const NAMES = { atk: 'урон', def: 'защита', hp: 'HP', crit: 'крит', heal: 'лечение', shield: 'щит', taken: 'входящий урон' };
+  return Object.entries(itemFx(it)).map(([k, v]) => `${v > 0 ? '+' : ''}${Math.round(v * 100)}% ${NAMES[k]}`).join(', ');
+};
+
+/** Сумма бонусов надетых вещей: тот же вид, что у перков. */
+function gearFx(profile) {
+  const inv = normalizeInventory(profile);
+  const sum = { hp: 0, atk: 0, def: 0, taken: 0, crit: 0, heal: 0, shield: 0 };
+  for (const id of Object.values(inv.eq)) {
+    const it = id && itemById(inv, id);
+    if (!it) continue;
+    for (const [k, v] of Object.entries(itemFx(it))) sum[k] += v;
+  }
+  return sum;
+}
+
+// ---------------------------------------------------------------- операции над профилем (возвращают новый профиль)
+
+const withInv = (profile, inv) => ({ ...profile, ...inv });
+const inv = (profile) => normalizeInventory(profile);
+
+/** Кладёт предмет { t, r } в сумку. Сумка полна: { error:'BAG_FULL' }. */
+function addItem(profile, drop) {
+  const i = inv(profile);
+  if (!ITEM_TEMPLATES[drop?.t] || !RARITY[drop?.r]) return { profile, error: 'BAD_ITEM' };
+  if (i.bag.length >= BAG_CAP) return { profile, error: 'BAG_FULL' };
+  const seq = i.seq + 1;
+  const it = { id: `i${seq}`, t: drop.t, r: drop.r };
+  return { profile: withInv(profile, { ...i, bag: [...i.bag, it], seq }), item: it, error: null };
+}
+function equipItem(profile, id) {
+  const i = inv(profile);
+  const it = itemById(i, id);
+  if (!it) return { profile, error: 'NO_ITEM' };
+  return { profile: withInv(profile, { ...i, eq: { ...i.eq, [ITEM_TEMPLATES[it.t].slot]: id } }), error: null };
+}
+function unequipSlot(profile, slot) {
+  const i = inv(profile);
+  if (!(slot in i.eq)) return { profile, error: 'BAD_SLOT' };
+  return { profile: withInv(profile, { ...i, eq: { ...i.eq, [slot]: null } }), error: null };
+}
+function sellItem(profile, id) {
+  const i = inv(profile);
+  const it = itemById(i, id);
+  if (!it) return { profile, error: 'NO_ITEM' };
+  const eq = Object.fromEntries(Object.entries(i.eq).map(([k, v]) => [k, v === id ? null : v]));
+  return { profile: withInv(profile, { ...i, bag: i.bag.filter((x) => x.id !== id), eq, gold: i.gold + RARITY[it.r].sell }), gold: RARITY[it.r].sell, error: null };
+}
+/** Покупка за золото. Премиум-вещи (stars) тут не покупаются: их выдаёт бот после оплаты Stars через grantPremium. */
+function buyGold(profile, shopId) {
+  const i = inv(profile);
+  const c = CONSUMABLES[shopId];
+  if (!c || !c.price.gold) return { profile, error: 'NOT_FOR_GOLD' };
+  if (i.gold < c.price.gold) return { profile, error: 'NO_GOLD' };
+  if ((i.stash[shopId] ?? 0) >= STASH_CAP) return { profile, error: 'STASH_FULL' };
+  return { profile: withInv(profile, { ...i, gold: i.gold - c.price.gold, stash: { ...i.stash, [shopId]: (i.stash[shopId] ?? 0) + 1 } }), error: null };
+}
+/** Выдача оплаченного за Stars: расходник в запас или премиум-предмет в сумку. */
+function grantPremium(profile, shopId) {
+  if (CONSUMABLES[shopId]?.price.stars) {
+    const i = inv(profile);
+    if ((i.stash[shopId] ?? 0) >= STASH_CAP) return { profile, error: 'STASH_FULL' };
+    return { profile: withInv(profile, { ...i, stash: { ...i.stash, [shopId]: (i.stash[shopId] ?? 0) + 1 } }), error: null };
+  }
+  if (ITEM_TEMPLATES[shopId]?.premium) return addItem(profile, { t: shopId, r: 'E' });
+  return { profile, error: 'NOT_PREMIUM' };
+}
+/** Пояс: slot 0..2, id расходника или null. Нужно, чтобы запас покрывал пояс. */
+function setBelt(profile, slot, id) {
+  const i = inv(profile);
+  if (!(slot >= 0 && slot < BELT_SLOTS)) return { profile, error: 'BAD_SLOT' };
+  const belt = [...i.belt];
+  if (id == null) belt.splice(slot, 1);
+  else {
+    if (!CONSUMABLES[id]) return { profile, error: 'BAD_ITEM' };
+    if ((i.stash[id] ?? 0) - belt.filter((x) => x === id).length <= 0 && belt[slot] !== id) return { profile, error: 'NO_STOCK' };
+    belt[Math.min(slot, belt.length)] = id;
+  }
+  return { profile: withInv(profile, normalizeInventory({ ...i, belt })), error: null };
+}
+function spendGold(profile, amount) {
+  const i = inv(profile);
+  if (i.gold < amount) return { profile, error: 'NO_GOLD' };
+  return { profile: withInv(profile, { ...i, gold: i.gold - amount }), error: null };
+}
+
+// ---------------------------------------------------------------- дроп и награда за рейд
+
+const pickWeighted = (rng, key) => {
+  const total = Object.values(RARITY).reduce((a, r) => a + r[key], 0);
+  let x = rng.next() * total;
+  for (const [id, r] of Object.entries(RARITY)) { x -= r[key]; if (x < 0) return id; }
+  return 'C';
+};
+const DROPPABLE = Object.keys(ITEM_TEMPLATES).filter((k) => !ITEM_TEMPLATES[k].premium);
+/** Один предмет из дропа комнаты (kind 'room') или босса ('boss'). rng — из makeRng. */
+function rollItem(rng, kind) {
+  return { t: rng.pick(DROPPABLE), r: pickWeighted(rng, kind === 'boss' ? 'boss' : 'room') };
+}
+/** Золото за рейд. */
+function goldForRaid({ outcome, roomsWon, bossRounds }) {
+  if (outcome === 'CANCELLED') return 0;
+  return GOLD_RULES.perRoom * (roomsWon || 0) + (outcome === 'VICTORY' ? GOLD_RULES.win : GOLD_RULES.loss) + GOLD_RULES.perBossRound * (bossRounds || 0);
+}
+
 // ---- src/hero.js
 // Постоянный герой игрока: уровни, очки перков, статы. Чистые функции без хранилища.
 // Профиль (то, что бот кладёт в SQLite): { v:1, level, xp, perks:[id,...] }.
@@ -293,14 +485,14 @@ const HERO = {
   hpPerLevel: 0.06, // +6% HP за уровень сверх первого
   atkPerLevel: 0.04, // +4% урона за уровень сверх первого
   perkLevels: [2, 4, 6, 8, 10], // на этих уровнях даётся очко перка
-  powerCap: 1.6, // потолок усиления врагов от силы отряда
-  powerWeight: 0.6, // доля превышения силы отряда над 1, которая уходит во врагов
+  powerCap: 2.0, // потолок усиления врагов от силы отряда
+  powerWeight: 0.55, // доля превышения силы отряда над 1, которая уходит во врагов
 };
 
 /** XP до следующего уровня с уровня L: L1→L2 = 90, дальше +45. Весь путь до L10 = 2430 XP, примерно 30 рейдов. */
 const xpToNext = (level) => (level >= HERO.levelCap ? 0 : 90 + 45 * (level - 1));
 
-const newProfile = () => ({ v: 1, level: 1, xp: 0, perks: [] });
+const newProfile = () => normalizeProfile({ level: 1, xp: 0, perks: [] });
 
 /** Очки перков, заработанные на этом уровне. */
 const perkPointsEarned = (level) => HERO.perkLevels.filter((l) => l <= level).length;
@@ -361,7 +553,7 @@ function normalizeProfile(raw) {
     if (perks.length >= budget) break;
     if (PERK_INDEX[id] && !perks.includes(id)) perks.push(id);
   }
-  return { v: 1, level, xp, perks };
+  return { v: 1, level, xp, perks, ...normalizeInventory(raw) };
 }
 
 const perkPointsFree = (profile) => perkPointsEarned(profile.level) - profile.perks.length;
@@ -416,7 +608,7 @@ function xpForRaid(row, ctx) {
  * Боевые модификаторы героя класса arch. Нейтральный герой (L1, без перков) даёт все множители 1 и 0.
  * Используют engine.js (HP при вступлении) и combat.js (бой).
  */
-function heroMods(profile, arch) {
+function heroMods(profile, arch, boost = null) {
   const pr = normalizeProfile(profile);
   const m = { hp: 1 + HERO.hpPerLevel * (pr.level - 1), atk: 1 + HERO.atkPerLevel * (pr.level - 1), def: 1, taken: 1, crit: 0, heal: 1, shield: 0 };
   for (const id of pr.perks) {
@@ -431,6 +623,9 @@ function heroMods(profile, arch) {
     if (f.heal) m.heal += f.heal;
     if (f.shield) m.shield += f.shield;
   }
+  const g = gearFx(pr);
+  m.hp += g.hp; m.atk += g.atk; m.def += g.def; m.taken += g.taken; m.crit += g.crit; m.heal += g.heal; m.shield += g.shield;
+  m.taken = Math.max(0.5, m.taken);
   const r4 = (x) => Math.round(x * 1e4) / 1e4;
   return Object.fromEntries(Object.entries(m).map(([k, v]) => [k, r4(v)]));
 }
@@ -445,6 +640,36 @@ function powerMult(mods) {
   return Math.min(HERO.powerCap, Math.max(1, 1 + HERO.powerWeight * (avg - 1)));
 }
 const ARCH_IDS = Object.keys(ARCHETYPES);
+
+/** Эликсир на один бой: добавляет бонусы к уже посчитанным mods (форма как у heroMods). */
+function boostMods(mods, consumableId) {
+  const fx = CONSUMABLES[consumableId]?.fx;
+  if (!fx) return mods;
+  const m = { ...mods };
+  for (const [k, v] of Object.entries(fx)) m[k] = k === 'taken' ? Math.max(0.5, m[k] + v) : m[k] + v;
+  return Object.fromEntries(Object.entries(m).map(([k, v]) => [k, Math.round(v * 1e4) / 1e4]));
+}
+
+/**
+ * Итог рейда для профиля: XP, золото, дроп, потраченные расходники. row — строка summary.table.
+ * Если сумка полна, предмет сразу продаётся (soldFull).
+ */
+function applyRaidResult(profile, row) {
+  const xp = addXp(normalizeProfile(profile), row.xp ?? 0);
+  let p = xp.profile;
+  const gold0 = p.gold;
+  const items = []; const soldFull = [];
+  for (const drop of row.loot ?? []) {
+    const r = addItem(p, drop);
+    if (r.error) { const sold = RARITY[drop.r]?.sell ?? 0; p = { ...p, gold: p.gold + sold }; soldFull.push(drop); }
+    else { p = r.profile; items.push(r.item); }
+  }
+  p = { ...p, gold: p.gold + (row.gold ?? 0) };
+  const stash = { ...p.stash };
+  for (const id of row.used ?? []) if (stash[id] > 0) stash[id]--;
+  p = normalizeProfile({ ...p, stash });
+  return { profile: p, levelUps: xp.levelUps, perkPoints: xp.perkPoints, xp: row.xp ?? 0, gold: p.gold - gold0, items, soldFull };
+}
 
 // ---- src/arcs.js
 // Сюжеты рейда (арки). Чистые данные: движок только читает их (см. engine/CONTENT.md, раздел «Сюжеты»).
@@ -971,6 +1196,7 @@ const COMMANDS = {
   R: { action: 'READY' },
   N: { action: 'NEXT' }, // «▶ Дальше» в перерыве между раундами
   K: { action: 'SKILL', arg: (c) => ({ slot: '01234'.includes(c) && c.length === 1 ? c : undefined }) },
+  U: { action: 'ITEM', arg: (c) => ({ slot: c === 'x' ? 'x' : /^[0-2]$/.test(c) ? Number(c) : undefined }) }, // расходник с пояса: 0..2, x = снять выбор
   G: { action: 'TARGET', arg: (c) => ({ target: TARGET_BY_CODE[c] }) },
   M: { ui: 'MENU' }, // открыть личное эфемерное меню (класс, пресет)
   I: { ui: 'LAST' }, // всплывашка с итогом последней фазы
@@ -1054,6 +1280,7 @@ const ERRORS = {
   NOT_ENOUGH: 'Нужен хотя бы один игрок',
   BAD_GM: 'Ответ GM не прошёл проверку',
   DOWNED: 'Герой пал и пропускает этот раунд',
+  NO_ITEM: 'Такого расходника нет на поясе или он уже потрачен в этом рейде',
   LOCKED: 'Этот приём откроется с более высоким уровнем героя',
   COOLDOWN: 'Приём ещё перезаряжается, он вернётся в следующем раунде',
 };
@@ -1199,9 +1426,28 @@ function reduce(state, action, now) {
         if (!sk) return fail('BAD_ARG');
         if ((me.lvl ?? 1) < (SKILL_UNLOCK[sk.slot] ?? 1)) return fail('LOCKED');
         if (me.skillCd > 0) return fail('COOLDOWN');
-        me.skill = sk.id;
+        me.skill = sk.id; me.item = null; // приём и расходник делят ход
       }
       events.push({ type: 'SKILL_SET', userId: uid, skill: me.skill });
+      return ok();
+    }
+    case 'ITEM': {
+      if (!me) return fail('NOT_IN_MATCH');
+      if (!['ROOM', 'BOSS', 'INTERMISSION'].includes(s.phase)) return fail('WRONG_PHASE');
+      if (me.sitOut || me.hp <= 0) return fail('WRONG_PHASE');
+      if (action.slot === 'x' || action.slot === -1) { me.item = null; return ok(); }
+      const i = Number(action.slot);
+      const id = me.belt?.[i];
+      if (!Number.isInteger(i) || !id || me.beltUsed.includes(i)) return fail('NO_ITEM');
+      const c = CONSUMABLES[id];
+      if (s.phase === 'INTERMISSION') { // вне боя: банка лечит сразу, эликсир ждёт следующего боя
+        me.beltUsed.push(i); me.used.push(id);
+        if (c.heal) me.hp = Math.min(me.maxHp, me.hp + Math.round(me.maxHp * c.heal)); else me.boost = id;
+      } else {
+        me.item = i;
+        if (s.phase === 'BOSS') me.skill = null; // в бою с боссом расходник занимает ход вместо приёма
+      }
+      events.push({ type: 'ITEM_SET', userId: uid, item: id, phase: s.phase });
       return ok();
     }
     case 'TARGET': {
@@ -1304,7 +1550,7 @@ function newPlayer(id, name, arch, hpBonusPct = 0, hero = null) {
   const hp = Math.round(a.hp * (1 + (hpBonusPct || 0)) * mods.hp);
   return {
     id, name: cleanName(name, id), arch, preset: DEFAULT_PRESET[arch],
-    lvl: prof.level, mods, hp, maxHp: hp, sitOut: false, acted: false, vote: null, roomAct: null, skill: null, skillCd: 0, target: 'BOSS',
+    lvl: prof.level, mods, belt: prof.belt.slice(0, BELT_SLOTS), beltUsed: [], used: [], item: null, boost: null, hp, maxHp: hp, sitOut: false, acted: false, vote: null, roomAct: null, skill: null, skillCd: 0, target: 'BOSS',
     stats: { dmg: 0, bossDmg: 0, healed: 0, taken: 0, downs: 0 },
   };
 }
@@ -1312,7 +1558,7 @@ function newPlayer(id, name, arch, hpBonusPct = 0, hero = null) {
 function beginPhase(s, phase, step, now) {
   s.phase = phase; s.step = step; s.phaseSeq++;
   s.phaseStartedAt = now; s.deadline = now + phaseMs(s, phase);
-  for (const p of s.players) { p.acted = !!p.sitOut; p.vote = null; p.roomAct = null; p.skill = null; p.target = 'BOSS'; }
+  for (const p of s.players) { p.acted = !!p.sitOut; p.vote = null; p.roomAct = null; p.skill = null; p.item = null; p.target = 'BOSS'; }
 }
 
 function openRoom(s, k, now, events) {
@@ -1371,7 +1617,7 @@ function enterIntermission(s, next, now, events) {
   s.pendingGm = null;
   s.phase = 'INTERMISSION'; s.next = next; s.phaseSeq++;
   s.phaseStartedAt = now; s.deadline = now + (MODES[s.mode].pauseMs ?? 10e3);
-  for (const p of s.players) { p.acted = !!p.sitOut; p.vote = null; p.roomAct = null; p.skill = null; p.target = 'BOSS'; }
+  for (const p of s.players) { p.acted = !!p.sitOut; p.vote = null; p.roomAct = null; p.skill = null; p.item = null; p.target = 'BOSS'; }
   events.push({ type: 'INTERMISSION', next, phaseSeq: s.phaseSeq });
 }
 
@@ -1394,8 +1640,21 @@ function resolvePhase(s, now, events, byDeadline) {
   else if (s.phase === 'BOSS') resolveBoss(s, now, events, byDeadline);
 }
 
+/** Бойцы для симуляции. Заодно применяет поставленные в очередь расходники: банка лечит, эликсир усиляет один бой. */
 function heroesFromPlayers(s) {
-  return s.players.filter((p) => p.hp > 0).map((p) => ({ id: p.id, arch: p.arch, preset: p.preset, hp: p.hp, maxHp: p.maxHp, skill: p.skill, target: p.target, mods: p.mods }));
+  for (const p of s.players) {
+    if (p.item == null || p.sitOut || p.hp <= 0) { p.item = null; continue; }
+    const id = p.belt?.[p.item];
+    if (id && !p.beltUsed.includes(p.item)) {
+      p.beltUsed.push(p.item); p.used.push(id);
+      const c = CONSUMABLES[id];
+      if (c.heal) p.hp = Math.min(p.maxHp, p.hp + Math.round(p.maxHp * c.heal)); else p.boost = id;
+    }
+    p.item = null;
+  }
+  const out = s.players.filter((p) => p.hp > 0).map((p) => ({ id: p.id, arch: p.arch, preset: p.preset, hp: p.hp, maxHp: p.maxHp, skill: p.skill, target: p.target, mods: p.boost ? boostMods(p.mods, p.boost) : p.mods }));
+  for (const p of s.players) p.boost = null; // эликсир действует один бой
+  return out;
 }
 
 /** Враги крепнут вместе с отрядом: 1 для героев без развития (см. hero.js). */
@@ -1605,10 +1864,19 @@ function finish(s, outcome, now, events) {
   s.phase = 'SUMMARY'; s.step = 0; s.phaseSeq++; s.phaseStartedAt = now; s.deadline = now;
   s.outcome = outcome;
   for (const p of s.players) { p.acted = false; p.vote = null; }
+  const roomsWonN = s.history.filter((r) => r.phase === 'ROOM' && r.outcome === 'WIN').length;
+  const bossRoundsN = s.history.filter((r) => r.phase === 'BOSS').length;
+  const lootRng = makeRng(s);
   const table = s.players.map((p) => ({
     user_id: p.id, name: p.name, archetype: p.arch,
     dmg: p.stats.dmg, boss_dmg: p.stats.bossDmg, healed: p.stats.healed, taken: p.stats.taken, downs: p.stats.downs,
     lvl: p.lvl ?? 1,
+    gold: goldForRaid({ outcome, roomsWon: roomsWonN, bossRounds: bossRoundsN }),
+    loot: outcome === 'CANCELLED' ? [] : [
+      ...Array.from({ length: roomsWonN }, () => (lootRng.chance(DROP_RULES.roomChance) ? rollItem(lootRng, 'room') : null)),
+      ...(outcome === 'VICTORY' ? [rollItem(lootRng, 'boss')] : []),
+    ].filter(Boolean),
+    used: [...(p.used ?? [])],
     score: p.stats.bossDmg * 2 + (p.stats.dmg - p.stats.bossDmg) + p.stats.healed + Math.round(p.stats.taken / 2),
   })).sort((a, b) => b.score - a.score);
   const maxScore = Math.max(0, ...table.map((r) => r.score));
@@ -1901,6 +2169,10 @@ function buildPersonalViewModel(s, userId) {
     buttons.push(Object.values(TARGETS).map((t) => b(`${t.code === TARGETS[me.target].code ? '● ' : ''}${t.emoji} ${t.label}`, 'G', t.code)));
     buttons.push([b(me.acted ? '✅ Готов (жду остальных)' : '✅ Готов', 'R')]);
   }
+  if (['ROOM', 'BOSS', 'INTERMISSION'].includes(s.phase) && !me.sitOut && me.hp > 0 && (me.belt ?? []).some((id, i) => id && !(me.beltUsed ?? []).includes(i))) {
+    const row = me.belt.flatMap((id, i) => ((me.beltUsed ?? []).includes(i) ? [] : [b(`${me.item === i ? '● ' : ''}${CONSUMABLES[id].emoji} ${CONSUMABLES[id].name}`, 'U', String(i))]));
+    buttons.push(row);
+  }
   if (s.phase === 'LOBBY') {
     buttons.push(Object.values(ARCHETYPES).map((x) => b(`${x.code === a.code ? '● ' : ''}${x.emoji} ${x.label}`, 'J', x.code)));
     buttons.push([b('🚪 Выйти', 'L'), b('✖ Закрыть', 'C')]);
@@ -2063,4 +2335,4 @@ function renderPersonalHtml(pvm) {
 }
 
 const content = Object.freeze({ ENGINE_VERSION, SCHEMA_VERSION, MODES, LIMITS, ARCHETYPES, PRESETS, DEFAULT_PRESET, MODIFIERS, CHOICES, ENEMIES, ROOM_SCALE, ROOM_RULES, SCENES, BOSS_INTENTS, COUNTER_BONUS, SKILL_COOLDOWN_ROUNDS, SKILL_UNLOCK, SKILLS, SKILL_NONE, TARGETS, ADDS, BOSS, ROASTS, ROOM_OPS, ROOM_ACTIONS, ROOM_GLOBAL_EFFECTS, DEFAULT_ROOM_ACTION, ROOM_REWARD, SECRET_PATHS });
-export { createMatch, reduce, checkDeadlines, nextDeadline, validateGmScene, ERRORS, PHASES, OUTCOMES, buildBoardViewModel, buildPersonalViewModel, toWidgetData, WIDGET_ENUMS, encodeButton, decodeButton, buttonToAction, utf8Bytes, MAX_BYTES, renderBoardHtml, renderPersonalHtml, renderWidgetCaption, bar, formatDeadline, simulateFight, combineEffects, ARCS, ARC_IDS, storyContext, buildStory, beatLine, pickArcId, newProfile, normalizeProfile, addXp, xpToNext, xpForRaid, learnPerk, canLearnPerk, respecProfile, heroMods, perkPointsFree, content };
+export { createMatch, reduce, checkDeadlines, nextDeadline, validateGmScene, ERRORS, PHASES, OUTCOMES, buildBoardViewModel, buildPersonalViewModel, toWidgetData, WIDGET_ENUMS, encodeButton, decodeButton, buttonToAction, utf8Bytes, MAX_BYTES, renderBoardHtml, renderPersonalHtml, renderWidgetCaption, bar, formatDeadline, simulateFight, combineEffects, ARCS, ARC_IDS, storyContext, buildStory, beatLine, pickArcId, addItem, equipItem, unequipSlot, sellItem, buyGold, grantPremium, setBelt, spendGold, rollItem, goldForRaid, itemName, itemDesc, itemFx, itemById, gearFx, normalizeInventory, applyRaidResult, boostMods, newProfile, normalizeProfile, addXp, xpToNext, xpForRaid, learnPerk, canLearnPerk, respecProfile, heroMods, perkPointsFree, content };
