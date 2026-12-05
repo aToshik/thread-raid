@@ -383,3 +383,21 @@ test('перерыв: AFK не держит игру, таймаут откры�
   assert.equal((await h.row()).state.phase, 'ROOM');
   assert.equal((await h.row()).state.step, 2);
 });
+
+test('rich-доска повторяет порядок виджета: враги и HP, отряд, знамение, одна кнопка «Действие», без списков стоек и вариантов', async () => {
+  const { renderBoardRich } = await import('../core/render-rich.js');
+  let s = createMatch({ matchId: 'ux', leaderId: '1', now: 0 });
+  for (const [u, a] of [['1', 'GUARD'], ['2', 'BLADE'], ['3', 'SPARK'], ['4', 'GUARD']]) s = reduce(s, { type: 'JOIN', userId: u, name: `Игрок${u}`, arch: a }, 1).state;
+  s = reduce(s, { type: 'START', userId: '1' }, 2).state;
+  let html = renderBoardRich(buildBoardViewModel(s));
+  assert.match(html, /×4/, 'враги комнаты с числом');
+  assert.ok(html.indexOf('<table') < html.indexOf('<blockquote><i>'), 'отряд выше текста сцены');
+  assert.match(html, /⚔️ Действие/);
+  assert.doesNotMatch(html, /Куда идём|Стойки/);
+  let g = 0;
+  while (s.phase !== 'BOSS' && g++ < 30) for (const u of ['1', '2', '3', '4']) s = reduce(s, s.phase === 'ROOM' ? { type: 'ROOM_ACT', userId: u, act: 'STRIKE' } : { type: 'NEXT', userId: u }, 3).state;
+  html = renderBoardRich(buildBoardViewModel(s));
+  assert.match(html, /🦴[^<]*: ▰+ 30 · ▰+ 30/, 'HP каждого слуги');
+  assert.ok(html.indexOf('<table') < html.indexOf('⚠️'), 'знамение под отрядом');
+  assert.match(html, /«✅ Готов»/);
+});
