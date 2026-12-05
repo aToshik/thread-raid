@@ -293,3 +293,12 @@ test('сюжет: хроника показывает арку, биты и фи
   assert.match(text, /• Бит один\./);
   assert.match(text, /Лич рассыпается\./);
 });
+
+test('эпилог получает повышения уровня и добычу игроков', async () => {
+  let sent = null;
+  const fetch = async (url, init) => { sent = JSON.parse(init.body); return okResponse({ epilogue: 'Рейд окончен, {p1} вырос.', mvp_line: '' })(url, init); };
+  await GM.getEpilogue([roomReport], { names, outcome: 'WIN', rewards: { [fighters[0].user_id]: { up: 4, loot: ['Закалённый Меч'] } } }, { fetch, apiKey: 'k' });
+  const body = JSON.stringify(sent);
+  assert.match(body, /lvl_up/);
+  assert.match(body, /Закалённый Меч/);
+});

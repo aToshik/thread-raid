@@ -392,6 +392,7 @@ export function createBot(deps) {
     if (!store.getHero || s.outcome === 'CANCELLED' || row.meta.settled === s.matchId) return;
     row.meta.settled = s.matchId;
     const lines = [];
+    const rewards = (row.meta.rewards = {});
     for (const r of s.summary?.table ?? []) {
       try {
         const before = (await getHero(r.user_id)) ?? newProfile();
@@ -402,6 +403,7 @@ export function createBot(deps) {
         if (res.items.length) bits.push(`добыча: ${res.items.map((it) => escHtml(itemName(it))).join(', ')}`);
         if (res.soldFull.length) bits.push(`сумка полна, продано ${res.soldFull.length}`);
         lines.push(`${escHtml(r.name)}: ${bits.join(' · ')}`);
+        rewards[r.user_id] = { up: res.levelUps ? res.profile.level : null, loot: res.items.map((it) => itemName(it).replace(/^\S+\s/, '')) };
       } catch (e) { log({ event: 'settle_error', user: r.user_id, error: String(e?.stack || e) }); }
     }
     if (lines.length) row.outbox = [...(row.outbox || []), ['sendMessage', { chat_id: row.chatId, text: `🏅 <b>Награды героев</b>\n${lines.join('\n')}\n\n<i>Профиль, перки, сумка и лавка: кнопка «🧙 Герой» в личном меню или /hero в личке с ботом.</i>`, parse_mode: 'HTML' }]];
@@ -681,7 +683,7 @@ export function createBot(deps) {
     const s = row.state;
     if (s.outcome === 'CANCELLED' && !s.history.length) return;
     const names = Object.fromEntries(s.players.map((p) => [p.id, p.name]));
-    const ctx = { names, outcome: s.outcome, match_id: s.matchId, boss_name: bossNameOf(s), story: s.summary?.story };
+    const ctx = { names, outcome: s.outcome, match_id: s.matchId, boss_name: bossNameOf(s), story: s.summary?.story, rewards: row.meta.rewards };
     let epilogue;
     try { epilogue = (await getEpilogue(s.history, ctx, gmOpts)).epilogue; } catch { /* шаблон */ }
     const text = renderChronicle(s.history, { ...ctx, epilogue });
