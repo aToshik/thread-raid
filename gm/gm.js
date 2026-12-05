@@ -407,7 +407,9 @@ export async function getEpilogue(reports, ctx = {}, opts = {}) {
   const input = {
     outcome,
     boss: ctx.boss_name || DEFAULT_BOSS_NAME,
-    players: st.list.filter((s) => by[s.user_id]).map((s) => ({ p: by[s.user_id], dmg: s.dmg, heal: s.heal, taken: s.taken, downs: s.downs })),
+    players: st.list.filter((s) => by[s.user_id]).map((s) => ({ p: by[s.user_id], dmg: s.dmg, heal: s.heal, taken: s.taken, downs: s.downs,
+      ...(ctx.rewards?.[s.user_id]?.up ? { lvl_up: ctx.rewards[s.user_id].up } : {}),
+      ...(ctx.rewards?.[s.user_id]?.loot?.length ? { loot: ctx.rewards[s.user_id].loot.slice(0, 2) } : {}) })),
     route: st.route,
     boss_intents_countered: `${st.countered}/${st.bossRounds}`,
     ...(ctx.story ? { story: { title: ctx.story.title, ending: ctx.story.ending, boss_motive: ctx.story.motive } } : {}),
