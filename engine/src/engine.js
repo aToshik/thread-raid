@@ -11,7 +11,8 @@ import {
   MODIFIERS, CHOICES, ENEMIES, ROOM_SCALE, ROOM_RULES, SCENES, BOSS, BOSS_INTENTS, ROASTS,
   SKILLS, SKILL_UNLOCK, SKILL_COOLDOWN_ROUNDS, addsHpOf, SKILL_NONE, TARGETS, ADDS, ROOM_ACTIONS, DEFAULT_ROOM_ACTION, SECRET_PATHS, ROOM_GLOBAL_EFFECTS, ROOM_REWARD, sceneActions,
 } from './content.js';
-import { heroMods, NEUTRAL_MODS, powerMult, normalizeProfile, xpForRaid } from './hero.js';
+import { heroMods, NEUTRAL_MODS, powerMult, normalizeProfile, xpForRaid, boostMods } from './hero.js';
+import { CONSUMABLES, BELT_SLOTS, DROP_RULES, rollItem, goldForRaid } from './items.js';
 
 export const PHASES = ['LOBBY', 'ROOM', 'BOSS', 'INTERMISSION', 'SUMMARY'];
 export const OUTCOMES = ['VICTORY', 'DEFEAT', 'CANCELLED'];
@@ -28,6 +29,7 @@ export const ERRORS = {
   NOT_ENOUGH: 'Нужен хотя бы один игрок',
   BAD_GM: 'Ответ GM не прошёл проверку',
   DOWNED: 'Герой пал и пропускает этот раунд',
+  NO_ITEM: 'Такого расходника нет на поясе или он уже потрачен в этом рейде',
   LOCKED: 'Этот приём откроется с более высоким уровнем героя',
   COOLDOWN: 'Приём ещё перезаряжается, он вернётся в следующем раунде',
 };
@@ -173,9 +175,28 @@ export function reduce(state, action, now) {
         if (!sk) return fail('BAD_ARG');
         if ((me.lvl ?? 1) < (SKILL_UNLOCK[sk.slot] ?? 1)) return fail('LOCKED');
         if (me.skillCd > 0) return fail('COOLDOWN');
-        me.skill = sk.id;
+        me.skill = sk.id; me.item = null; // приём и расходник делят ход
       }
       events.push({ type: 'SKILL_SET', userId: uid, skill: me.skill });
+      return ok();
+    }
+    case 'ITEM': {
+      if (!me) return fail('NOT_IN_MATCH');
+      if (!['ROOM', 'BOSS', 'INTERMISSION'].includes(s.phase)) return fail('WRONG_PHASE');
+      if (me.sitOut || me.hp <= 0) return fail('WRONG_PHASE');
+      if (action.slot === 'x' || action.slot === -1) { me.item = null; return ok(); }
+      const i = Number(action.slot);
+      const id = me.belt?.[i];
+      if (!Number.isInteger(i) || !id || me.beltUsed.includes(i)) return fail('NO_ITEM');
+      const c = CONSUMABLES[id];
+      if (s.phase === 'INTERMISSION') { // вне боя: банка лечит сразу, эликсир ждёт следующего боя
+        me.beltUsed.push(i); me.used.push(id);
+        if (c.heal) me.hp = Math.min(me.maxHp, me.hp + Math.round(me.maxHp * c.heal)); else me.boost = id;
+      } else {
+        me.item = i;
+        if (s.phase === 'BOSS') me.skill = null; // в бою с боссом расходник занимает ход вместо приёма
+      }
+      events.push({ type: 'ITEM_SET', userId: uid, item: id, phase: s.phase });
       return ok();
     }
     case 'TARGET': {
@@ -278,7 +299,7 @@ function newPlayer(id, name, arch, hpBonusPct = 0, hero = null) {
   const hp = Math.round(a.hp * (1 + (hpBonusPct || 0)) * mods.hp);
   return {
     id, name: cleanName(name, id), arch, preset: DEFAULT_PRESET[arch],
-    lvl: prof.level, mods, hp, maxHp: hp, sitOut: false, acted: false, vote: null, roomAct: null, skill: null, skillCd: 0, target: 'BOSS',
+    lvl: prof.level, mods, belt: prof.belt.slice(0, BELT_SLOTS), beltUsed: [], used: [], item: null, boost: null, hp, maxHp: hp, sitOut: false, acted: false, vote: null, roomAct: null, skill: null, skillCd: 0, target: 'BOSS',
     stats: { dmg: 0, bossDmg: 0, healed: 0, taken: 0, downs: 0 },
   };
 }
@@ -286,7 +307,7 @@ function newPlayer(id, name, arch, hpBonusPct = 0, hero = null) {
 function beginPhase(s, phase, step, now) {
   s.phase = phase; s.step = step; s.phaseSeq++;
   s.phaseStartedAt = now; s.deadline = now + phaseMs(s, phase);
-  for (const p of s.players) { p.acted = !!p.sitOut; p.vote = null; p.roomAct = null; p.skill = null; p.target = 'BOSS'; }
+  for (const p of s.players) { p.acted = !!p.sitOut; p.vote = null; p.roomAct = null; p.skill = null; p.item = null; p.target = 'BOSS'; }
 }
 
 function openRoom(s, k, now, events) {
@@ -345,7 +366,7 @@ function enterIntermission(s, next, now, events) {
   s.pendingGm = null;
   s.phase = 'INTERMISSION'; s.next = next; s.phaseSeq++;
   s.phaseStartedAt = now; s.deadline = now + (MODES[s.mode].pauseMs ?? 10e3);
-  for (const p of s.players) { p.acted = !!p.sitOut; p.vote = null; p.roomAct = null; p.skill = null; p.target = 'BOSS'; }
+  for (const p of s.players) { p.acted = !!p.sitOut; p.vote = null; p.roomAct = null; p.skill = null; p.item = null; p.target = 'BOSS'; }
   events.push({ type: 'INTERMISSION', next, phaseSeq: s.phaseSeq });
 }
 
@@ -368,8 +389,21 @@ function resolvePhase(s, now, events, byDeadline) {
   else if (s.phase === 'BOSS') resolveBoss(s, now, events, byDeadline);
 }
 
+/** Бойцы для симуляции. Заодно применяет поставленные в очередь расходники: банка лечит, эликсир усиляет один бой. */
 function heroesFromPlayers(s) {
-  return s.players.filter((p) => p.hp > 0).map((p) => ({ id: p.id, arch: p.arch, preset: p.preset, hp: p.hp, maxHp: p.maxHp, skill: p.skill, target: p.target, mods: p.mods }));
+  for (const p of s.players) {
+    if (p.item == null || p.sitOut || p.hp <= 0) { p.item = null; continue; }
+    const id = p.belt?.[p.item];
+    if (id && !p.beltUsed.includes(p.item)) {
+      p.beltUsed.push(p.item); p.used.push(id);
+      const c = CONSUMABLES[id];
+      if (c.heal) p.hp = Math.min(p.maxHp, p.hp + Math.round(p.maxHp * c.heal)); else p.boost = id;
+    }
+    p.item = null;
+  }
+  const out = s.players.filter((p) => p.hp > 0).map((p) => ({ id: p.id, arch: p.arch, preset: p.preset, hp: p.hp, maxHp: p.maxHp, skill: p.skill, target: p.target, mods: p.boost ? boostMods(p.mods, p.boost) : p.mods }));
+  for (const p of s.players) p.boost = null; // эликсир действует один бой
+  return out;
 }
 
 /** Враги крепнут вместе с отрядом: 1 для героев без развития (см. hero.js). */
@@ -579,10 +613,19 @@ function finish(s, outcome, now, events) {
   s.phase = 'SUMMARY'; s.step = 0; s.phaseSeq++; s.phaseStartedAt = now; s.deadline = now;
   s.outcome = outcome;
   for (const p of s.players) { p.acted = false; p.vote = null; }
+  const roomsWonN = s.history.filter((r) => r.phase === 'ROOM' && r.outcome === 'WIN').length;
+  const bossRoundsN = s.history.filter((r) => r.phase === 'BOSS').length;
+  const lootRng = makeRng(s);
   const table = s.players.map((p) => ({
     user_id: p.id, name: p.name, archetype: p.arch,
     dmg: p.stats.dmg, boss_dmg: p.stats.bossDmg, healed: p.stats.healed, taken: p.stats.taken, downs: p.stats.downs,
     lvl: p.lvl ?? 1,
+    gold: goldForRaid({ outcome, roomsWon: roomsWonN, bossRounds: bossRoundsN }),
+    loot: outcome === 'CANCELLED' ? [] : [
+      ...Array.from({ length: roomsWonN }, () => (lootRng.chance(DROP_RULES.roomChance) ? rollItem(lootRng, 'room') : null)),
+      ...(outcome === 'VICTORY' ? [rollItem(lootRng, 'boss')] : []),
+    ].filter(Boolean),
+    used: [...(p.used ?? [])],
     score: p.stats.bossDmg * 2 + (p.stats.dmg - p.stats.bossDmg) + p.stats.healed + Math.round(p.stats.taken / 2),
   })).sort((a, b) => b.score - a.score);
   const maxScore = Math.max(0, ...table.map((r) => r.score));

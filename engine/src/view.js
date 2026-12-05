@@ -1,5 +1,6 @@
 // Слой представления. Движок ничего не знает о Telegram: отсюда выходит BoardViewModel,
 // а рендереры (rich-сообщение, HTML-виджет, простой текст) превращают его в конкретный формат.
+import { CONSUMABLES } from './items.js';
 import { ARCHETYPES, PRESETS, MODIFIERS, CHOICES, BOSS_INTENTS, LIMITS, SKILLS, TARGETS, ADDS, addsHpOf, ENEMIES, ROOM_ACTIONS, SKILL_UNLOCK, DEFAULT_ROOM_ACTION, SECRET_PATHS, sceneActions } from './content.js';
 import { arcSecret, arcOmen, beatLine, ARCS } from './arcs.js';
 import { encodeButton, utf8Bytes } from './protocol.js';
@@ -210,6 +211,10 @@ export function buildPersonalViewModel(s, userId) {
     for (let i = 0; i < sb.length; i += 3) buttons.push(sb.slice(i, i + 3));
     buttons.push(Object.values(TARGETS).map((t) => b(`${t.code === TARGETS[me.target].code ? '● ' : ''}${t.emoji} ${t.label}`, 'G', t.code)));
     buttons.push([b(me.acted ? '✅ Готов (жду остальных)' : '✅ Готов', 'R')]);
+  }
+  if (['ROOM', 'BOSS', 'INTERMISSION'].includes(s.phase) && !me.sitOut && me.hp > 0 && (me.belt ?? []).some((id, i) => id && !(me.beltUsed ?? []).includes(i))) {
+    const row = me.belt.flatMap((id, i) => ((me.beltUsed ?? []).includes(i) ? [] : [b(`${me.item === i ? '● ' : ''}${CONSUMABLES[id].emoji} ${CONSUMABLES[id].name}`, 'U', String(i))]));
+    buttons.push(row);
   }
   if (s.phase === 'LOBBY') {
     buttons.push(Object.values(ARCHETYPES).map((x) => b(`${x.code === a.code ? '● ' : ''}${x.emoji} ${x.label}`, 'J', x.code)));

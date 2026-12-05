@@ -100,7 +100,7 @@ test('сила отряда: без развития 1, потолок и мас
   assert.equal(powerMult([NEUTRAL_MODS, NEUTRAL_MODS]), 1);
   const top = heroMods(profile(10, ['G1', 'G2', 'G3', 'G4']), 'GUARD');
   assert.ok(heroPower(top) > 2);
-  assert.equal(powerMult([top, top]), HERO.powerCap);
+  assert.ok(powerMult([top, top]) <= HERO.powerCap && powerMult([top, top]) > 1.5);
   let s = createMatch({ matchId: 'm', leaderId: 'a', seed: 's', now: T0 });
   s = reduce(s, { type: 'JOIN', userId: 'a', name: 'A', arch: 'GUARD', hero: profile(10, ['G1', 'G2', 'G3', 'G4']) }, T0).state;
   s = reduce(s, { type: 'START', userId: 'a' }, T0).state;

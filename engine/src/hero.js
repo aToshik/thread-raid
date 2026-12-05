@@ -1,4 +1,5 @@
 import { ARCHETYPES } from './content.js';
+import { normalizeInventory, gearFx, addItem, sellItem, RARITY, CONSUMABLES, ITEM_TEMPLATES } from './items.js';
 // Постоянный герой игрока: уровни, очки перков, статы. Чистые функции без хранилища.
 // Профиль (то, что бот кладёт в SQLite): { v:1, level, xp, perks:[id,...] }.
 // Все числа тут, чтобы крутить баланс, не трогая логику боя.
@@ -8,14 +9,14 @@ export const HERO = {
   hpPerLevel: 0.06, // +6% HP за уровень сверх первого
   atkPerLevel: 0.04, // +4% урона за уровень сверх первого
   perkLevels: [2, 4, 6, 8, 10], // на этих уровнях даётся очко перка
-  powerCap: 1.6, // потолок усиления врагов от силы отряда
-  powerWeight: 0.6, // доля превышения силы отряда над 1, которая уходит во врагов
+  powerCap: 2.0, // потолок усиления врагов от силы отряда
+  powerWeight: 0.55, // доля превышения силы отряда над 1, которая уходит во врагов
 };
 
 /** XP до следующего уровня с уровня L: L1→L2 = 90, дальше +45. Весь путь до L10 = 2430 XP, примерно 30 рейдов. */
 export const xpToNext = (level) => (level >= HERO.levelCap ? 0 : 90 + 45 * (level - 1));
 
-export const newProfile = () => ({ v: 1, level: 1, xp: 0, perks: [] });
+export const newProfile = () => normalizeProfile({ level: 1, xp: 0, perks: [] });
 
 /** Очки перков, заработанные на этом уровне. */
 export const perkPointsEarned = (level) => HERO.perkLevels.filter((l) => l <= level).length;
@@ -76,7 +77,7 @@ export function normalizeProfile(raw) {
     if (perks.length >= budget) break;
     if (PERK_INDEX[id] && !perks.includes(id)) perks.push(id);
   }
-  return { v: 1, level, xp, perks };
+  return { v: 1, level, xp, perks, ...normalizeInventory(raw) };
 }
 
 export const perkPointsFree = (profile) => perkPointsEarned(profile.level) - profile.perks.length;
@@ -131,7 +132,7 @@ export function xpForRaid(row, ctx) {
  * Боевые модификаторы героя класса arch. Нейтральный герой (L1, без перков) даёт все множители 1 и 0.
  * Используют engine.js (HP при вступлении) и combat.js (бой).
  */
-export function heroMods(profile, arch) {
+export function heroMods(profile, arch, boost = null) {
   const pr = normalizeProfile(profile);
   const m = { hp: 1 + HERO.hpPerLevel * (pr.level - 1), atk: 1 + HERO.atkPerLevel * (pr.level - 1), def: 1, taken: 1, crit: 0, heal: 1, shield: 0 };
   for (const id of pr.perks) {
@@ -146,6 +147,9 @@ export function heroMods(profile, arch) {
     if (f.heal) m.heal += f.heal;
     if (f.shield) m.shield += f.shield;
   }
+  const g = gearFx(pr);
+  m.hp += g.hp; m.atk += g.atk; m.def += g.def; m.taken += g.taken; m.crit += g.crit; m.heal += g.heal; m.shield += g.shield;
+  m.taken = Math.max(0.5, m.taken);
   const r4 = (x) => Math.round(x * 1e4) / 1e4;
   return Object.fromEntries(Object.entries(m).map(([k, v]) => [k, r4(v)]));
 }
@@ -160,3 +164,33 @@ export function powerMult(mods) {
   return Math.min(HERO.powerCap, Math.max(1, 1 + HERO.powerWeight * (avg - 1)));
 }
 export const ARCH_IDS = Object.keys(ARCHETYPES);
+
+/** Эликсир на один бой: добавляет бонусы к уже посчитанным mods (форма как у heroMods). */
+export function boostMods(mods, consumableId) {
+  const fx = CONSUMABLES[consumableId]?.fx;
+  if (!fx) return mods;
+  const m = { ...mods };
+  for (const [k, v] of Object.entries(fx)) m[k] = k === 'taken' ? Math.max(0.5, m[k] + v) : m[k] + v;
+  return Object.fromEntries(Object.entries(m).map(([k, v]) => [k, Math.round(v * 1e4) / 1e4]));
+}
+
+/**
+ * Итог рейда для профиля: XP, золото, дроп, потраченные расходники. row — строка summary.table.
+ * Если сумка полна, предмет сразу продаётся (soldFull).
+ */
+export function applyRaidResult(profile, row) {
+  const xp = addXp(normalizeProfile(profile), row.xp ?? 0);
+  let p = xp.profile;
+  const gold0 = p.gold;
+  const items = []; const soldFull = [];
+  for (const drop of row.loot ?? []) {
+    const r = addItem(p, drop);
+    if (r.error) { const sold = RARITY[drop.r]?.sell ?? 0; p = { ...p, gold: p.gold + sold }; soldFull.push(drop); }
+    else { p = r.profile; items.push(r.item); }
+  }
+  p = { ...p, gold: p.gold + (row.gold ?? 0) };
+  const stash = { ...p.stash };
+  for (const id of row.used ?? []) if (stash[id] > 0) stash[id]--;
+  p = normalizeProfile({ ...p, stash });
+  return { profile: p, levelUps: xp.levelUps, perkPoints: xp.perkPoints, xp: row.xp ?? 0, gold: p.gold - gold0, items, soldFull };
+}

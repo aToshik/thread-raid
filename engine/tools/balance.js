@@ -6,11 +6,15 @@
 import { createMatch, reduce } from '../src/engine.js';
 import { BOSS_INTENTS, SKILLS, ROOM_ACTIONS } from '../src/content.js';
 import { PERKS, learnPerk } from '../src/hero.js';
+import { addItem, equipItem } from '../src/items.js';
+// HERO_GEAR=C|R|E: полный комплект редкости (меч, кольчуга, кольцо).
+const GEAR = process.env.HERO_GEAR;
 // HERO_LV=1..10: все герои отряда этого уровня, перки берутся по порядку списка (сначала первая ветка), чётко по очкам.
 const HERO_LV = Number(process.env.HERO_LV || 0);
 const heroFor = (arch) => {
   let pr = { v: 1, level: HERO_LV, xp: 0, perks: [] };
   for (const p of PERKS[arch]) { const r = learnPerk(pr, p.id); if (!r.error) pr = r.profile; }
+  if (GEAR) for (const t of ['SWORD', 'MAIL', 'RING']) { const a = addItem(pr, { t, r: GEAR }); pr = equipItem(a.profile, a.item.id).profile; }
   return pr;
 };
 
