@@ -1571,7 +1571,7 @@ function buildBoardViewModel(s) {
       ? { acted: s.players.filter((p) => !p.sitOut && p.acted).length, total: s.players.filter((p) => !p.sitOut).length, waitingFor: s.players.filter((p) => !p.sitOut && !p.acted).map((p) => p.name) }
       : null,
     scene: showScene
-      ? { title: sc.title, text: sc.text, artTag: sc.artTag, source: sc.source, voice: sc.voice ?? null, modifier: { id: sc.modifier, icon: MODIFIERS[sc.modifier].icon, label: MODIFIERS[sc.modifier].label, desc: MODIFIERS[sc.modifier].desc } }
+      ? { title: sc.title, text: sc.text, artTag: sc.artTag, source: sc.source, voice: sc.voice ?? null, modifier: { id: sc.modifier, icon: MODIFIERS[sc.modifier].icon, label: MODIFIERS[sc.modifier].label, desc: MODIFIERS[sc.modifier].desc }, enemy: s.phase === 'ROOM' && ENEMIES[sc.enemy] ? { emoji: ENEMIES[sc.enemy].emoji ?? '👺', name: ENEMIES[sc.enemy].name, count: s.players.length } : null }
       : null,
     boss: s.boss
       ? (() => {
@@ -1579,7 +1579,7 @@ function buildBoardViewModel(s) {
         return {
           name: s.boss.name, emoji: s.boss.emoji ?? '💀', hp: s.boss.hp, maxHp: s.boss.maxHp, pct: pct(s.boss.hp, s.boss.maxHp), enraged: s.boss.enraged,
           intent: it && s.phase === 'BOSS' ? { id: s.boss.intent, label: it.label, omen: arcOmen(s.arc, s.boss.intent) ?? it.omen } : null,
-          adds: s.phase === 'BOSS' && addsHpOf(s.boss).some((x) => x > 0) ? { count: addsHpOf(s.boss).filter((x) => x > 0).length, name: s.boss.addsName ?? ADDS.name, hp: ADDS.hp, maxHp: ADDS.hp, shield: '−15%' } : null,
+          adds: s.phase === 'BOSS' && addsHpOf(s.boss).some((x) => x > 0) ? { count: addsHpOf(s.boss).filter((x) => x > 0).length, name: s.boss.addsName ?? ADDS.name, hp: ADDS.hp, maxHp: ADDS.hp, hps: addsHpOf(s.boss), shield: '−15%' } : null,
         };
       })()
       : null,
@@ -1616,10 +1616,10 @@ function boardButtons(s) {
     case 'INTERMISSION':
       return [[b('✅ Принять', 'N')], [b('⚙️ Мой герой', 'M'), b('👥 Отряд', 'T')]];
     case 'ROOM':
-      return [[b('⚙️ Мой ход', 'M'), b('👥 Отряд', 'T')], ...(s.lastResult ? [[b('📜 Итог', 'I')]] : [])];
+      return [[b('⚔️ Действие', 'M'), b('👥 Отряд', 'T')], ...(s.lastResult ? [[b('📜 Итог', 'I')]] : [])];
     case 'BOSS':
       return [
-        [b('⚙️ Мой ход', 'M')],
+        [b('⚔️ Действие', 'M')],
         [b('✅ Готов', 'R'), b('👥 Отряд', 'T')],
         ...(s.lastResult ? [[b('📜 Итог', 'I')]] : []),
       ];
