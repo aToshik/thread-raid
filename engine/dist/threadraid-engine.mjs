@@ -275,6 +275,169 @@ const SECRET_PATHS = {
   R07: { label: 'Обойти капли по карнизу', when: { action: 'SCOUT', min: 1 }, effects: [{ op: 'enemy_hp_mult', value: -0.06 }, { op: 'reward_add', value: 0.04 }] },
 };
 
+// ---- src/hero.js
+// Постоянный герой игрока: уровни, очки перков, статы. Чистые функции без хранилища.
+// Профиль (то, что бот кладёт в SQLite): { v:1, level, xp, perks:[id,...] }.
+// Все числа тут, чтобы крутить баланс, не трогая логику боя.
+
+const HERO = {
+  levelCap: 10,
+  hpPerLevel: 0.06, // +6% HP за уровень сверх первого
+  atkPerLevel: 0.04, // +4% урона за уровень сверх первого
+  perkLevels: [2, 4, 6, 8, 10], // на этих уровнях даётся очко перка
+  powerCap: 1.6, // потолок усиления врагов от силы отряда
+  powerWeight: 0.6, // доля превышения силы отряда над 1, которая уходит во врагов
+};
+
+/** XP до следующего уровня с уровня L: L1→L2 = 90, дальше +45. Весь путь до L10 = 2430 XP, примерно 30 рейдов. */
+const xpToNext = (level) => (level >= HERO.levelCap ? 0 : 90 + 45 * (level - 1));
+
+const newProfile = () => ({ v: 1, level: 1, xp: 0, perks: [] });
+
+/** Очки перков, заработанные на этом уровне. */
+const perkPointsEarned = (level) => HERO.perkLevels.filter((l) => l <= level).length;
+
+/**
+ * Перки: по 8 на класс в двух ветках по 4 яруса. Эффекты (складываются):
+ *   hp, atk, def — процент к стату (0.08 = +8%), taken — изменение входящего урона (−0.08 = −8%),
+ *   crit — шанс крита (крит ×1.8), heal — сила лечения, shield — щит в начале боя в долях maxHp.
+ * Ярус N открывается, когда куплен ярус N−1 той же ветки.
+ */
+const PERKS = {
+  GUARD: [
+    { id: 'G1', branch: 'WALL', tier: 1, emoji: '🧱', label: 'Закалка', desc: '+8% HP', fx: { hp: 0.08 } },
+    { id: 'G2', branch: 'WALL', tier: 2, emoji: '🛡', label: 'Тяжёлая броня', desc: '+12% защиты', fx: { def: 0.12 } },
+    { id: 'G3', branch: 'WALL', tier: 3, emoji: '⛓', label: 'Несокрушимый', desc: 'входящий урон −8%', fx: { taken: -0.08 } },
+    { id: 'G4', branch: 'WALL', tier: 4, emoji: '🏰', label: 'Последний рубеж', desc: 'щит на 15% HP в начале боя', fx: { shield: 0.15 } },
+    { id: 'G5', branch: 'RAGE', tier: 1, emoji: '🪓', label: 'Тяжёлая рука', desc: '+6% урона', fx: { atk: 0.06 } },
+    { id: 'G6', branch: 'RAGE', tier: 2, emoji: '💢', label: 'Боевой раж', desc: '+8% шанс крита', fx: { crit: 0.08 } },
+    { id: 'G7', branch: 'RAGE', tier: 3, emoji: '⚔️', label: 'Закалённый клинок', desc: '+8% урона', fx: { atk: 0.08 } },
+    { id: 'G8', branch: 'RAGE', tier: 4, emoji: '🔥', label: 'Неудержимый', desc: '+10% шанс крита', fx: { crit: 0.1 } },
+  ],
+  BLADE: [
+    { id: 'B1', branch: 'ASSASSIN', tier: 1, emoji: '🎯', label: 'Меткий глаз', desc: '+8% шанс крита', fx: { crit: 0.08 } },
+    { id: 'B2', branch: 'ASSASSIN', tier: 2, emoji: '🗡', label: 'Заточка', desc: '+8% урона', fx: { atk: 0.08 } },
+    { id: 'B3', branch: 'ASSASSIN', tier: 3, emoji: '☠️', label: 'Смертельный удар', desc: '+8% шанс крита', fx: { crit: 0.08 } },
+    { id: 'B4', branch: 'ASSASSIN', tier: 4, emoji: '🩸', label: 'Мастер клинка', desc: '+10% урона', fx: { atk: 0.1 } },
+    { id: 'B5', branch: 'SHADOW', tier: 1, emoji: '🥷', label: 'Лёгкая поступь', desc: '+12% защиты', fx: { def: 0.12 } },
+    { id: 'B6', branch: 'SHADOW', tier: 2, emoji: '🫀', label: 'Выносливость', desc: '+8% HP', fx: { hp: 0.08 } },
+    { id: 'B7', branch: 'SHADOW', tier: 3, emoji: '🌘', label: 'Тень', desc: 'входящий урон −8%', fx: { taken: -0.08 } },
+    { id: 'B8', branch: 'SHADOW', tier: 4, emoji: '🌑', label: 'Плащ теней', desc: 'щит на 10% HP в начале боя', fx: { shield: 0.1 } },
+  ],
+  SPARK: [
+    { id: 'S1', branch: 'MENDER', tier: 1, emoji: '💧', label: 'Тёплые ладони', desc: '+10% силы лечения', fx: { heal: 0.1 } },
+    { id: 'S2', branch: 'MENDER', tier: 2, emoji: '🌿', label: 'Целебный дар', desc: '+12% силы лечения', fx: { heal: 0.12 } },
+    { id: 'S3', branch: 'MENDER', tier: 3, emoji: '🕊', label: 'Чистое сердце', desc: '+8% HP', fx: { hp: 0.08 } },
+    { id: 'S4', branch: 'MENDER', tier: 4, emoji: '🔆', label: 'Благословение', desc: 'щит на 15% HP в начале боя', fx: { shield: 0.15 } },
+    { id: 'S5', branch: 'SMITE', tier: 1, emoji: '☀️', label: 'Гнев небес', desc: '+10% урона', fx: { atk: 0.1 } },
+    { id: 'S6', branch: 'SMITE', tier: 2, emoji: '⚡', label: 'Кара', desc: '+8% шанс крита', fx: { crit: 0.08 } },
+    { id: 'S7', branch: 'SMITE', tier: 3, emoji: '✝️', label: 'Священный огонь', desc: '+8% урона', fx: { atk: 0.08 } },
+    { id: 'S8', branch: 'SMITE', tier: 4, emoji: '🌟', label: 'Ореол', desc: '+12% защиты', fx: { def: 0.12 } },
+  ],
+};
+const BRANCHES = {
+  WALL: 'Стена', RAGE: 'Берсерк', ASSASSIN: 'Убийца', SHADOW: 'Тень', MENDER: 'Целитель', SMITE: 'Каратель',
+};
+const PERK_INDEX = Object.fromEntries(Object.entries(PERKS).flatMap(([arch, list]) => list.map((p) => [p.id, { ...p, arch }])));
+const perkById = (id) => PERK_INDEX[id] ?? null;
+
+const clampInt = (x, lo, hi) => Math.max(lo, Math.min(hi, Math.floor(Number(x) || 0)));
+
+/** Приводит профиль из хранилища к безопасному виду: неизвестные перки и перерасход очков отбрасываются. */
+function normalizeProfile(raw) {
+  const level = clampInt(raw?.level ?? 1, 1, HERO.levelCap);
+  const xp = level >= HERO.levelCap ? 0 : clampInt(raw?.xp ?? 0, 0, xpToNext(level) - 1);
+  const budget = perkPointsEarned(level);
+  const perks = [];
+  for (const id of Array.isArray(raw?.perks) ? raw.perks : []) {
+    if (perks.length >= budget) break;
+    if (PERK_INDEX[id] && !perks.includes(id)) perks.push(id);
+  }
+  return { v: 1, level, xp, perks };
+}
+
+const perkPointsFree = (profile) => perkPointsEarned(profile.level) - profile.perks.length;
+
+/** Можно ли взять перк прямо сейчас: { ok } или { ok:false, reason }. */
+function canLearnPerk(profile, perkId) {
+  const p = PERK_INDEX[perkId];
+  if (!p) return { ok: false, reason: 'UNKNOWN' };
+  if (profile.perks.includes(perkId)) return { ok: false, reason: 'OWNED' };
+  if (perkPointsFree(profile) <= 0) return { ok: false, reason: 'NO_POINTS' };
+  if (p.tier > 1) {
+    const prev = PERKS[p.arch].find((x) => x.branch === p.branch && x.tier === p.tier - 1);
+    if (!profile.perks.includes(prev.id)) return { ok: false, reason: 'LOCKED' };
+  }
+  return { ok: true };
+}
+
+function learnPerk(profile, perkId) {
+  const c = canLearnPerk(profile, perkId);
+  if (!c.ok) return { profile, error: c.reason };
+  return { profile: { ...profile, perks: [...profile.perks, perkId] }, error: null };
+}
+
+/** Сброс перков (в боте за золото): очки возвращаются, уровень остаётся. */
+const respecProfile = (profile) => ({ ...profile, perks: [] });
+
+/** Добавляет XP. levelUps — уровни, которые взяты, perkPoints — сколько очков перков дали новые уровни. */
+function addXp(profile, amount) {
+  let { level, xp } = normalizeProfile(profile);
+  let left = Math.max(0, Math.floor(amount) || 0);
+  const from = level;
+  while (left > 0 && level < HERO.levelCap) {
+    const need = xpToNext(level) - xp;
+    if (left >= need) { left -= need; level++; xp = 0; } else { xp += left; left = 0; }
+  }
+  const next = { ...profile, v: 1, level, xp: level >= HERO.levelCap ? 0 : xp, perks: [...(profile.perks ?? [])] };
+  return { profile: next, levelUps: level - from, perkPoints: perkPointsEarned(level) - perkPointsEarned(from) };
+}
+
+/** XP за рейд для одного игрока. row — строка summary.table, ctx — { outcome, roomsWon, isMvp, maxScore }. */
+const XP_RULES = { base: 25, perRoom: 10, win: 40, mvp: 15, contrib: 20, cancelledFactor: 0 };
+function xpForRaid(row, ctx) {
+  if (ctx.outcome === 'CANCELLED') return 0;
+  let xp = XP_RULES.base + XP_RULES.perRoom * (ctx.roomsWon || 0);
+  if (ctx.outcome === 'VICTORY') xp += XP_RULES.win;
+  if (ctx.isMvp) xp += XP_RULES.mvp;
+  if (ctx.maxScore > 0) xp += Math.round(XP_RULES.contrib * Math.max(0, row.score) / ctx.maxScore);
+  return xp;
+}
+
+/**
+ * Боевые модификаторы героя класса arch. Нейтральный герой (L1, без перков) даёт все множители 1 и 0.
+ * Используют engine.js (HP при вступлении) и combat.js (бой).
+ */
+function heroMods(profile, arch) {
+  const pr = normalizeProfile(profile);
+  const m = { hp: 1 + HERO.hpPerLevel * (pr.level - 1), atk: 1 + HERO.atkPerLevel * (pr.level - 1), def: 1, taken: 1, crit: 0, heal: 1, shield: 0 };
+  for (const id of pr.perks) {
+    const p = PERK_INDEX[id];
+    if (!p || p.arch !== arch) continue; // перки чужих классов не действуют
+    const f = p.fx;
+    if (f.hp) m.hp += f.hp;
+    if (f.atk) m.atk += f.atk;
+    if (f.def) m.def += f.def;
+    if (f.taken) m.taken += f.taken;
+    if (f.crit) m.crit += f.crit;
+    if (f.heal) m.heal += f.heal;
+    if (f.shield) m.shield += f.shield;
+  }
+  const r4 = (x) => Math.round(x * 1e4) / 1e4;
+  return Object.fromEntries(Object.entries(m).map(([k, v]) => [k, r4(v)]));
+}
+const NEUTRAL_MODS = Object.freeze({ hp: 1, atk: 1, def: 1, taken: 1, crit: 0, heal: 1, shield: 0 });
+
+/** Сила героя для подстройки врагов: произведение HP, урона и «живучести» от защиты и входящего. */
+const heroPower = (m) => m.hp * m.atk * (1 + (m.def - 1) * 0.5) / m.taken;
+/** Множитель HP врагов от средней силы отряда. 1 для отряда без развития. */
+function powerMult(mods) {
+  if (!mods.length) return 1;
+  const avg = mods.reduce((a, m) => a + heroPower(m), 0) / mods.length;
+  return Math.min(HERO.powerCap, Math.max(1, 1 + HERO.powerWeight * (avg - 1)));
+}
+const ARCH_IDS = Object.keys(ARCHETYPES);
+
 // ---- src/arcs.js
 // Сюжеты рейда (арки). Чистые данные: движок только читает их (см. engine/CONTENT.md, раздел «Сюжеты»).
 //
@@ -582,6 +745,7 @@ function storyContext(s, next) {
 // Детерминированная симуляция автобоя. Чистая функция: на входе копии бойцов и ГСЧ,
 // на выходе новые HP, структурированный лог и статистика по каждому герою.
 
+const NM = { hp: 1, atk: 1, def: 1, taken: 1, crit: 0, heal: 1, shield: 0 };
 const skillFx = (h) => (h.skill ? SKILLS[h.arch].find((x) => x.id === h.skill)?.fx ?? null : null);
 
 /** Сводит список объектов effects (модификатор + вариант) в один набор множителей. */
@@ -614,7 +778,7 @@ const archMult = (table, arch) => (table.ALL ?? 1) * (table[arch] ?? 1);
  */
 function simulateFight({ heroes, enemies, effects, rng, ticks, intent = null, partySize = heroes.length }) {
   const fx = combineEffects(effects);
-  const H = heroes.map((h) => ({ ...h, selfHealUsed: false, shield: 0, fx: skillFx(h) }));
+  const H = heroes.map((h) => ({ ...h, selfHealUsed: false, shield: 0, fx: skillFx(h), mods: h.mods ?? NM }));
   const E = enemies.map((e) => ({ ...e }));
   const log = [];
   const stats = Object.fromEntries(H.map((h) => [h.id, { dmg: 0, healed: 0, taken: 0, downed: false, countered: false, skill: h.skill ?? null, target: h.target ?? null, addsKilled: 0 }]));
@@ -646,6 +810,7 @@ function simulateFight({ heroes, enemies, effects, rng, ticks, intent = null, pa
 
   // Святой щит
   if (has('ward')) for (const h of alive(H)) h.shield = Math.round(h.maxHp * 0.2);
+  for (const h of alive(H)) if (h.mods.shield > 0) h.shield += Math.round(h.maxHp * h.mods.shield);
 
   const heroAct = (h, t) => {
     const a = ARCHETYPES[h.arch];
@@ -661,7 +826,7 @@ function simulateFight({ heroes, enemies, effects, rng, ticks, intent = null, pa
     if (h.arch === 'SPARK') {
       const wounded = alive(H).filter((x) => x.hp < x.maxHp).sort((x, y) => x.hp / x.maxHp - y.hp / y.maxHp)[0];
       if (wounded) {
-        const amt = Math.min(wounded.maxHp - wounded.hp, Math.round(a.atk * 0.6 * fx.heal * (h.preset === 'DEFEND' ? 1.3 : 1)));
+        const amt = Math.min(wounded.maxHp - wounded.hp, Math.round(a.atk * 0.6 * fx.heal * h.mods.heal * (h.preset === 'DEFEND' ? 1.3 : 1)));
         wounded.hp += amt; stats[h.id].healed += amt;
         log.push({ t, kind: 'heal', src: h.id, dst: wounded.id, amount: amt });
       }
@@ -672,12 +837,13 @@ function simulateFight({ heroes, enemies, effects, rng, ticks, intent = null, pa
     else if (h.target === 'BOSS') targets = alive(E).filter((e) => e.isBoss).length ? alive(E).filter((e) => e.isBoss) : targets;
     const target = h.preset === 'FOCUS' ? [...targets].sort((x, y) => x.hp - y.hp)[0] : targets[0];
     const rush = h.fx === 'rush' && t <= 2;
-    let base = a.atk * p.atk * archMult(fx.dmg, h.arch) * (countered ? COUNTER_BONUS.out : 1) * rng.spread();
+    let base = a.atk * h.mods.atk * p.atk * archMult(fx.dmg, h.arch) * (countered ? COUNTER_BONUS.out : 1) * rng.spread();
     if (rush) base *= 1.7;
     if (has('rally')) base *= 1.15;
     if (target.isBoss && E.some((e) => e.isAdd && e.hp > 0)) base *= ADDS.shieldedBossTaken;
     let crit = false;
-    if (h.arch === 'BLADE' && rng.chance(0.2)) { base *= 1.8; crit = true; }
+    const critChance = (h.arch === 'BLADE' ? 0.2 : 0) + h.mods.crit;
+    if (critChance > 0 && rng.chance(critChance)) { base *= 1.8; crit = true; }
     const def = rush ? 0 : target.def + (target.isBoss && intent === 'BULWARK' ? 8 : 0);
     const dmg = Math.min(target.hp, Math.max(1, Math.round(base * fx.enemyTaken) - def));
     target.hp -= dmg; stats[h.id].dmg += dmg;
@@ -702,7 +868,8 @@ function simulateFight({ heroes, enemies, effects, rng, ticks, intent = null, pa
       if (countered) base *= COUNTER_BONUS.in;
       if (target.fx === 'taunt') base *= 0.6;
       if (target.fx === 'rush') base *= 1.25;
-      const def = ARCHETYPES[target.arch].def * p.def * archMult(fx.def, target.arch);
+      base *= target.mods.taken;
+      const def = ARCHETYPES[target.arch].def * target.mods.def * p.def * archMult(fx.def, target.arch);
       const dmg = Math.max(1, Math.round(base) - Math.round(def));
       const { loss } = hurt(target, dmg);
       stats[target.id].taken += loss;
@@ -718,7 +885,7 @@ function simulateFight({ heroes, enemies, effects, rng, ticks, intent = null, pa
         for (const h of H) {
           const was = h.hp;
           if (h.hp <= 0) h.hp = Math.round(h.maxHp * 0.2);
-          else h.hp = Math.min(h.maxHp, h.hp + Math.round(h.maxHp * 0.18 * fx.heal));
+          else h.hp = Math.min(h.maxHp, h.hp + Math.round(h.maxHp * 0.18 * fx.heal * caster.mods.heal));
           const amt = h.hp - was;
           if (amt > 0) { stats[caster.id].healed += amt; log.push({ t, kind: 'heal', src: caster.id, dst: h.id, amount: amt }); }
         }
@@ -741,7 +908,7 @@ function simulateFight({ heroes, enemies, effects, rng, ticks, intent = null, pa
     boss.hp += amt; log.push({ t: ticks, kind: 'boss_heal', dst: boss.key, amount: amt });
   }
 
-  for (const h of H) { delete h.selfHealUsed; delete h.shield; delete h.fx; }
+  for (const h of H) { delete h.selfHealUsed; delete h.shield; delete h.fx; delete h.mods; }
   return { heroes: H, enemies: E, log, stats, won: fightWon(), wiped: alive(H).length === 0 };
 }
 
@@ -948,12 +1115,12 @@ function reduce(state, action, now) {
       if (s.phase === 'BOSS' || (s.phase === 'INTERMISSION' && s.next?.phase === 'BOSS')) return fail('WRONG_PHASE');
       if (me) {
         if (s.phase !== 'LOBBY') return fail('WRONG_PHASE'); // класс меняем только в лобби
-        Object.assign(me, newPlayer(uid, action.name ?? me.name, action.arch, s.hpBonusPct));
+        Object.assign(me, newPlayer(uid, action.name ?? me.name, action.arch, s.hpBonusPct, action.hero));
         events.push({ type: 'PLAYER_CHANGED_CLASS', userId: uid, arch: action.arch });
         return ok();
       }
       if (s.players.length >= LIMITS.maxPlayers) return fail('FULL');
-      s.players.push(newPlayer(uid, action.name, action.arch, s.hpBonusPct));
+      s.players.push(newPlayer(uid, action.name, action.arch, s.hpBonusPct, action.hero));
       if (!findPlayer(s, s.leaderId)) s.leaderId = uid; // вылазку дня открывает бот без лидера: им становится первый вступивший
       events.push({ type: 'PLAYER_JOINED', userId: uid, arch: action.arch, phase: s.phase });
       return ok();
@@ -1092,12 +1259,15 @@ const nextDeadline = (state) => (isTerminal(state) ? null : state.deadline);
 
 // ---------------------------------------------------------------- фазы
 
-function newPlayer(id, name, arch, hpBonusPct = 0) {
+/** hero — профиль постоянного героя из хранилища бота (или ничего: тогда герой без развития). */
+function newPlayer(id, name, arch, hpBonusPct = 0, hero = null) {
   const a = ARCHETYPES[arch];
-  const hp = Math.round(a.hp * (1 + (hpBonusPct || 0)));
+  const prof = normalizeProfile(hero);
+  const mods = hero ? heroMods(prof, arch) : { ...NEUTRAL_MODS };
+  const hp = Math.round(a.hp * (1 + (hpBonusPct || 0)) * mods.hp);
   return {
     id, name: cleanName(name, id), arch, preset: DEFAULT_PRESET[arch],
-    hp, maxHp: hp, sitOut: false, acted: false, vote: null, roomAct: null, skill: null, skillCd: 0, target: 'BOSS',
+    lvl: prof.level, mods, hp, maxHp: hp, sitOut: false, acted: false, vote: null, roomAct: null, skill: null, skillCd: 0, target: 'BOSS',
     stats: { dmg: 0, bossDmg: 0, healed: 0, taken: 0, downs: 0 },
   };
 }
@@ -1127,7 +1297,7 @@ function openBoss(s, round, now, events, intent = null) {
   const rng = makeRng(s);
   const n = s.players.length;
   if (!s.boss) {
-    const maxHp = Math.round(BOSS.hpByParty[Math.min(n, BOSS.hpByParty.length - 1)] * (1 + s.buffs.bossHpPct) * (s.bossHpMult ?? 1));
+    const maxHp = Math.round(BOSS.hpByParty[Math.min(n, BOSS.hpByParty.length - 1)] * (1 + s.buffs.bossHpPct) * (s.bossHpMult ?? 1) * partyPower(s));
     const ab = ARCS[s.arc?.id]?.boss;
     s.boss = { name: ab?.name ?? BOSS.name, emoji: ab?.emoji ?? BOSS.emoji, addsName: ab?.adds ?? ADDS.name, hp: maxHp, maxHp, atk: BOSS.atkBase + BOSS.atkPerPlayer * n, def: BOSS.def, enraged: false, intent: null, adds: 0 };
   }
@@ -1188,8 +1358,11 @@ function resolvePhase(s, now, events, byDeadline) {
 }
 
 function heroesFromPlayers(s) {
-  return s.players.filter((p) => p.hp > 0).map((p) => ({ id: p.id, arch: p.arch, preset: p.preset, hp: p.hp, maxHp: p.maxHp, skill: p.skill, target: p.target }));
+  return s.players.filter((p) => p.hp > 0).map((p) => ({ id: p.id, arch: p.arch, preset: p.preset, hp: p.hp, maxHp: p.maxHp, skill: p.skill, target: p.target, mods: p.mods }));
 }
+
+/** Враги крепнут вместе с отрядом: 1 для героев без развития (см. hero.js). */
+const partyPower = (s) => powerMult(s.players.filter((p) => !p.sitOut).map((p) => p.mods ?? NEUTRAL_MODS));
 
 function applyFight(s, result, isBoss) {
   const fighters = [];
@@ -1280,7 +1453,7 @@ function resolveRoom(s, now, events, byDeadline) {
   const tmpl = ENEMIES[s.scene.enemy] ?? ENEMIES.RAT;
   const scale = ROOM_SCALE ** (k - 1);
   const enemies = Array.from({ length: n }, (_, i) => {
-    const hp = Math.max(1, Math.round(tmpl.hp * scale * roomFx.enemy_hp_mult));
+    const hp = Math.max(1, Math.round(tmpl.hp * scale * roomFx.enemy_hp_mult * partyPower(s)));
     return { key: `E${i + 1}`, name: tmpl.name, hp, maxHp: hp, atk: Math.round(tmpl.atk * scale), def: tmpl.def, isBoss: false };
   });
   if (fxr.heal) for (const p of s.players) if (p.hp > 0) p.hp = Math.min(p.maxHp, p.hp + Math.round(p.maxHp * fxr.heal));
@@ -1398,8 +1571,12 @@ function finish(s, outcome, now, events) {
   const table = s.players.map((p) => ({
     user_id: p.id, name: p.name, archetype: p.arch,
     dmg: p.stats.dmg, boss_dmg: p.stats.bossDmg, healed: p.stats.healed, taken: p.stats.taken, downs: p.stats.downs,
+    lvl: p.lvl ?? 1,
     score: p.stats.bossDmg * 2 + (p.stats.dmg - p.stats.bossDmg) + p.stats.healed + Math.round(p.stats.taken / 2),
   })).sort((a, b) => b.score - a.score);
+  const maxScore = Math.max(0, ...table.map((r) => r.score));
+  const roomsWon = s.history.filter((r) => r.phase === 'ROOM' && r.outcome === 'WIN').length;
+  for (const r of table) r.xp = xpForRaid(r, { outcome, roomsWon, isMvp: r === table[0], maxScore });
   s.summary = {
     outcome, boss_hp_left: s.boss ? s.boss.hp : null, boss_max_hp: s.boss ? s.boss.maxHp : null,
     rooms_won: s.history.filter((r) => r.phase === 'ROOM' && r.outcome === 'WIN').length,
@@ -1848,4 +2025,4 @@ function renderPersonalHtml(pvm) {
 }
 
 const content = Object.freeze({ ENGINE_VERSION, SCHEMA_VERSION, MODES, LIMITS, ARCHETYPES, PRESETS, DEFAULT_PRESET, MODIFIERS, CHOICES, ENEMIES, ROOM_SCALE, ROOM_RULES, SCENES, BOSS_INTENTS, COUNTER_BONUS, SKILL_COOLDOWN_ROUNDS, SKILLS, SKILL_NONE, TARGETS, ADDS, BOSS, ROASTS, ROOM_OPS, ROOM_ACTIONS, ROOM_GLOBAL_EFFECTS, DEFAULT_ROOM_ACTION, ROOM_REWARD, SECRET_PATHS });
-export { createMatch, reduce, checkDeadlines, nextDeadline, validateGmScene, ERRORS, PHASES, OUTCOMES, buildBoardViewModel, buildPersonalViewModel, toWidgetData, WIDGET_ENUMS, encodeButton, decodeButton, buttonToAction, utf8Bytes, MAX_BYTES, renderBoardHtml, renderPersonalHtml, renderWidgetCaption, bar, formatDeadline, simulateFight, combineEffects, ARCS, ARC_IDS, storyContext, buildStory, beatLine, pickArcId, content };
+export { createMatch, reduce, checkDeadlines, nextDeadline, validateGmScene, ERRORS, PHASES, OUTCOMES, buildBoardViewModel, buildPersonalViewModel, toWidgetData, WIDGET_ENUMS, encodeButton, decodeButton, buttonToAction, utf8Bytes, MAX_BYTES, renderBoardHtml, renderPersonalHtml, renderWidgetCaption, bar, formatDeadline, simulateFight, combineEffects, ARCS, ARC_IDS, storyContext, buildStory, beatLine, pickArcId, newProfile, normalizeProfile, addXp, xpToNext, xpForRaid, learnPerk, canLearnPerk, respecProfile, heroMods, perkPointsFree, content };

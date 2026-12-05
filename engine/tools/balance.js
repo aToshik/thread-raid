@@ -5,6 +5,14 @@
 //   smart  — читает намёк: контр-стойка, приём под намерение, срубает слуг, когда они мешают.
 import { createMatch, reduce } from '../src/engine.js';
 import { BOSS_INTENTS, SKILLS, ROOM_ACTIONS } from '../src/content.js';
+import { PERKS, learnPerk } from '../src/hero.js';
+// HERO_LV=1..10: все герои отряда этого уровня, перки берутся по порядку списка (сначала первая ветка), чётко по очкам.
+const HERO_LV = Number(process.env.HERO_LV || 0);
+const heroFor = (arch) => {
+  let pr = { v: 1, level: HERO_LV, xp: 0, perks: [] };
+  for (const p of PERKS[arch]) { const r = learnPerk(pr, p.id); if (!r.error) pr = r.profile; }
+  return pr;
+};
 
 const N = Number(process.argv[2] || 2000);
 const ARCH = ['GUARD', 'BLADE', 'SPARK'];
@@ -14,7 +22,7 @@ function play(seed, n, policy) {
   let t = 0;
   const r = (i) => ((seed * 9301 + 49297 * (i + 1)) % 233280) / 233280;
   let s = createMatch({ matchId: `m${seed}`, leaderId: 'u0', now: t, mode: process.env.MODE || 'FAST' });
-  for (let i = 0; i < n; i++) s = reduce(s, { type: 'JOIN', userId: `u${i}`, name: `P${i}`, arch: ARCH[Math.floor(r(i) * 3)] }, t).state;
+  for (let i = 0; i < n; i++) s = reduce(s, { type: 'JOIN', userId: `u${i}`, name: `P${i}`, arch: ARCH[Math.floor(r(i) * 3)], ...(HERO_LV ? { hero: heroFor(ARCH[Math.floor(r(i) * 3)]) } : {}) }, t).state;
   s = reduce(s, { type: 'START', userId: 'u0' }, t).state;
   let guard = 0;
   while (s.phase !== 'SUMMARY' && guard++ < 80) {
