@@ -27,9 +27,9 @@ export const DEFAULT_CONFIG = Object.freeze({
   /** Не чаще одной правки доски за это время (лимит Telegram ≈20 отправок и правок в минуту на чат). */
   editGapMs: 4000,
   /** Сколько вызовов в минуту бот сам себе разрешает в одном чате (у Telegram около 20). */
-  chatBudget: 16,
+  chatBudget: 18,
   /** Запас из бюджета под личные меню игроков: доска его не трогает. */
-  reserve: 3,
+  reserve: 6,
   /** true: доску рисует только sweep (Mac, есть интервал); false: сразу после ответа на клик (Serverless). */
   deferBoard: false,
   tzOffsetMin: 180,
@@ -227,6 +227,15 @@ export function createBot(deps) {
   async function cmdRaid(m, mode) {
     const chatId = m.chat.id;
     const existing = await store.get(chatId);
+    if (existing && existing.state.phase === 'LOBBY' && existing.state.daily) {
+      // вылазку дня запускает первое сообщение дня, и она не должна мешать обычному рейду: пока в лобби, уступает
+      const c = reduce(existing.state, { type: 'CANCEL', userId: existing.state.leaderId }, now());
+      if (!c.error) {
+        existing.state = c.state;
+        if (existing.daily) existing.daily = { ...existing.daily, lastDay: existing.daily.prevDay ?? null };
+        log({ event: 'sortie_yielded', chatId: String(chatId) });
+      }
+    }
     if (existing && existing.state.phase !== 'SUMMARY') {
       await resendBoard(existing);
       return save(existing);
@@ -246,6 +255,7 @@ export function createBot(deps) {
     const d = { ...(base.daily ?? newDaily()) };
     const t = now();
     const day = dayKey(t, d.tz);
+    d.prevDay = d.lastDay ?? null; // чтобы уступить вылазку обычному рейду и не сжечь день
     d.lastDay = day;
     const row = await newMatchRow({ ...(existing ?? {}), board: existing?.board ?? emptyBoard(), daily: d }, chatId, chatType, leaderId ?? 0, {
       mode: 'SORTIE', seed: daySeed(day), daily: { day, no: dayNumber(day) },
@@ -438,8 +448,16 @@ export function createBot(deps) {
     const r = ephId != null
       ? await call('editEphemeralMessageText', { chat_id: chatId, ephemeral_message_id: ephId, receiver_user_id: uid, ...payload })
       : await call('editMessageText', { chat_id: chatId, message_id: q.message?.message_id, ...payload });
-    if (!r.ok && !/not modified/i.test(r.description || '')) log({ event: 'hero_menu_edit_failed', code: r.error_code, description: r.description });
-    if (ephId != null && row?.meta.eph?.[uid]) { row.meta.eph[uid].at = now(); await save(row); } // пока листает меню, не удаляем
+    let tail = '';
+    if (!r.ok && !/not modified/i.test(r.description || '')) {
+      log({ event: 'hero_menu_edit_failed', code: r.error_code, description: r.description });
+      if (r.error_code === 429) tail = ' Меню не успело обновиться (лимит правок чата), нажми ещё раз через пару секунд.';
+      else if (/MESSAGE_NOT_FOUND/.test(r.description || '')) {
+        tail = ' Это меню устарело (фаза сменилась). Открой «⚙️ Мой герой» заново.';
+        if (row?.meta.eph?.[uid]) { delete row.meta.eph[uid]; await save(row); }
+      }
+    } else if (ephId != null && row?.meta.eph?.[uid]) { row.meta.eph[uid].at = now(); await save(row); } // пока листает меню, не удаляем
+    if (tail) return answer(`${res.alert ?? res.notice ?? ''}${tail}`.trim(), true);
     if (res.invoice) {
       const inv = await api('sendInvoice', { chat_id: uid, title: res.invoice.title.slice(0, 32), description: String(res.invoice.description).slice(0, 255), payload: `prem:${res.invoice.id}`, currency: 'XTR', prices: [{ label: res.invoice.title.slice(0, 32), amount: res.invoice.stars }] });
       if (!inv.ok) return answer('Не удалось отправить счёт. Сначала напиши боту в личку /start.', true);
