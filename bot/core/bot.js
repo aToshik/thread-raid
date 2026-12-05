@@ -10,7 +10,9 @@
 import {
   createMatch, reduce, checkDeadlines, buildBoardViewModel, buildPersonalViewModel,
   renderBoardHtml, renderPersonalHtml, buttonToAction, decodeButton, ERRORS, content, storyContext, ARCS,
+  applyRaidResult, newProfile, grantPremium, itemName,
 } from '../../engine/src/index.js';
+import { heroStep, heroKeyboard } from './hero-menu.js';
 import { getGMAction, getEpilogue, renderChronicle, warmupGM, getBait } from '../../gm/index.js';
 import {
   newDaily, isValidTz, dayKey, dayNumber, daySeed, nextMidnight, currentStreak, applyResult,
@@ -96,6 +98,7 @@ const HELP = [
   '/raid daily — медленный рейд, фазы по 2 часа',
   '/daily — вылазка дня: одна на чат в сутки, общий сид, карточка результата и серия',
   '/streak — серия и рекорд чата',
+  '/hero — твой герой: уровень, перки, сумка, лавка (в личке с ботом)',
   '/board — прислать доску заново',
   '/cancel — отменить рейд (только лидер)',
   '',
@@ -120,7 +123,9 @@ export function createBot(deps) {
     // Сначала сам апдейт: ответ на клик должен уйти за пару секунд, иначе Telegram его отклонит.
     // Просроченные фазы и отложенные доски догоняем после ответа.
     try {
-      if (u.message?.pinned_message) await onPinnedService(u.message);
+      if (u.pre_checkout_query) await api('answerPreCheckoutQuery', { pre_checkout_query_id: u.pre_checkout_query.id, ok: true });
+      else if (u.message?.successful_payment) await onPayment(u.message);
+      else if (u.message?.pinned_message) await onPinnedService(u.message);
       else if (u.message?.text) await onMessage(u.message);
       else if (u.callback_query) await onCallback(u.callback_query);
       else if (u.widget_query) await onWidgetQuery(u.widget_query);
@@ -176,6 +181,7 @@ export function createBot(deps) {
       case 'raid': return cmdRaid(m, (arg || '').toLowerCase() === 'daily' ? 'DAILY' : 'FAST');
       case 'daily': case 'sortie': return cmdDaily(m, m.text.trim().split(/\s+/).slice(1));
       case 'streak': return cmdStreak(m);
+      case 'hero': return cmdHero(m);
       case 'board': {
         const row = await store.get(chatId);
         if (!row) return say(chatId, 'Рейда ещё не было. Начни: /raid');
@@ -321,6 +327,7 @@ export function createBot(deps) {
     if (parsed.ui === 'TOP') return reply(squadText(row.state), { alert: true });
     if (parsed.ui === 'LAST') return reply(lastResultAlert(row.state), { alert: true });
 
+    if (parsed.action.type === 'JOIN') parsed.action.hero = await getHero(from.id); // постоянный герой игрока идёт в рейд снимком
     const res = reduce(row.state, parsed.action, now());
     if (res.error) {
       await reply(res.error.message);
@@ -334,6 +341,7 @@ export function createBot(deps) {
   }
 
   async function onCallback(q) {
+    if (typeof q.data === 'string' && q.data.startsWith('h:')) return onHeroCallback(q);
     const chatId = q.message?.chat?.id ?? null;
     const ephemeralId = q.message?.ephemeral_message_id ?? null;
     let answered = false;
@@ -368,13 +376,93 @@ export function createBot(deps) {
 
   // ------------------------------------------------------------ личное меню (эфемерное)
 
+  const withHeroButton = (msg) => {
+    const kb = msg.reply_markup?.inline_keyboard ?? [];
+    return { ...msg, reply_markup: { inline_keyboard: [...kb.slice(0, -1), [{ text: '🧙 Герой: перки, сумка, лавка', callback_data: 'h:m' }], ...kb.slice(-1)] } };
+  };
+
+  // ------------------------------------------------------------ постоянный герой
+
+  const getHero = async (userId) => (await store.getHero?.(String(userId))) ?? null;
+  const putHero = async (userId, profile) => store.putHero?.(String(userId), profile);
+
+  /** Начисляет XP, золото и дроп один раз за матч и кладёт «Награды» в очередь сообщений. */
+  async function settleHeroes(row) {
+    const s = row.state;
+    if (!store.getHero || s.outcome === 'CANCELLED' || row.meta.settled === s.matchId) return;
+    row.meta.settled = s.matchId;
+    const lines = [];
+    for (const r of s.summary?.table ?? []) {
+      try {
+        const before = (await getHero(r.user_id)) ?? newProfile();
+        const res = applyRaidResult(before, r);
+        await putHero(r.user_id, res.profile);
+        const bits = [`+${res.xp} XP`, `+${res.gold} 💰`];
+        if (res.levelUps) bits.push(`🆙 уровень ${res.profile.level}${res.perkPoints ? `, +${res.perkPoints} очко перка` : ''}`);
+        if (res.items.length) bits.push(`добыча: ${res.items.map((it) => escHtml(itemName(it))).join(', ')}`);
+        if (res.soldFull.length) bits.push(`сумка полна, продано ${res.soldFull.length}`);
+        lines.push(`${escHtml(r.name)}: ${bits.join(' · ')}`);
+      } catch (e) { log({ event: 'settle_error', user: r.user_id, error: String(e?.stack || e) }); }
+    }
+    if (lines.length) row.outbox = [...(row.outbox || []), ['sendMessage', { chat_id: row.chatId, text: `🏅 <b>Награды героев</b>\n${lines.join('\n')}\n\n<i>Профиль, перки, сумка и лавка: кнопка «🧙 Герой» в личном меню или /hero в личке с ботом.</i>`, parse_mode: 'HTML' }]];
+  }
+
+  async function cmdHero(m) {
+    if (m.chat.type !== 'private') return say(m.chat.id, 'Герой, перки, сумка и лавка живут в личке: напиши мне /hero там. Во время рейда они же доступны кнопкой «🧙 Герой» в личном меню.');
+    const p = (await getHero(m.from.id)) ?? newProfile();
+    const page = heroStep(p, 'h:m', {});
+    return api('sendMessage', { chat_id: m.chat.id, text: page.text, parse_mode: 'HTML', reply_markup: heroKeyboard(page.keyboard) });
+  }
+
+  async function onHeroCallback(q) {
+    const uid = q.from.id;
+    const chatId = q.message?.chat?.id ?? null;
+    const ephId = q.message?.ephemeral_message_id ?? null;
+    const row = chatId != null ? await store.get(chatId) : null;
+    const me = row && row.state.phase !== 'SUMMARY' ? row.state.players.find((p) => p.id === String(uid)) : null;
+    const before = (await getHero(uid)) ?? newProfile();
+    const res = heroStep(before, q.data, { arch: me?.arch, inRaid: !!me });
+    const answer = (text, alert = false) => api('answerCallbackQuery', { callback_query_id: q.id, ...(text ? { text: String(text).slice(0, 200), show_alert: alert } : {}) });
+    const call = (method, params) => (row ? chatApi(row, method, params) : api(method, params));
+    if (JSON.stringify(res.profile) !== JSON.stringify(before)) await putHero(uid, res.profile);
+    if (res.close) {
+      await answer();
+      if (ephId != null && row) { await closePersonal(row, uid, ephId); return; }
+      return api('deleteMessage', { chat_id: chatId, message_id: q.message?.message_id });
+    }
+    let payload;
+    if (res.back && me) payload = withHeroButton(renderPersonalHtml(buildPersonalViewModel(row.state, uid)));
+    else payload = { text: res.text ?? '…', parse_mode: 'HTML', reply_markup: heroKeyboard(res.keyboard ?? []) };
+    const r = ephId != null
+      ? await call('editEphemeralMessageText', { chat_id: chatId, ephemeral_message_id: ephId, receiver_user_id: uid, ...payload })
+      : await call('editMessageText', { chat_id: chatId, message_id: q.message?.message_id, ...payload });
+    if (!r.ok && !/not modified/i.test(r.description || '')) log({ event: 'hero_menu_edit_failed', code: r.error_code, description: r.description });
+    if (ephId != null && row?.meta.eph?.[uid]) { row.meta.eph[uid].at = now(); await save(row); } // пока листает меню, не удаляем
+    if (res.invoice) {
+      const inv = await api('sendInvoice', { chat_id: uid, title: res.invoice.title.slice(0, 32), description: String(res.invoice.description).slice(0, 255), payload: `prem:${res.invoice.id}`, currency: 'XTR', prices: [{ label: res.invoice.title.slice(0, 32), amount: res.invoice.stars }] });
+      if (!inv.ok) return answer('Не удалось отправить счёт. Сначала напиши боту в личку /start.', true);
+    }
+    return answer(res.alert ?? res.notice, !!res.alert);
+  }
+
+  /** Оплата Stars прошла: выдаём премиум-вещь. */
+  async function onPayment(m) {
+    const pay = m.successful_payment;
+    const id = String(pay.invoice_payload ?? '').replace(/^prem:/, '');
+    const r = grantPremium((await getHero(m.from.id)) ?? newProfile(), id);
+    if (r.error) { log({ event: 'premium_grant_failed', user: m.from.id, id, error: r.error }); return say(m.chat.id, 'Оплата прошла, но выдать вещь не вышло (сумка или запас полны). Освободи место и напиши разработчику, вернём Stars.'); }
+    await putHero(m.from.id, r.profile);
+    log({ event: 'premium_granted', user: m.from.id, id, stars: pay.total_amount });
+    return say(m.chat.id, 'Спасибо! Покупка уже в твоём герое: /hero');
+  }
+
   function personalText(state, userId) {
     return buildPersonalViewModel(state, userId).lines.join('\n');
   }
 
   async function sendPersonal(row, q) {
     const pvm = buildPersonalViewModel(row.state, q.from.id);
-    const msg = renderPersonalHtml(pvm);
+    const msg = withHeroButton(renderPersonalHtml(pvm));
     const r = await chatApi(row, 'sendMessage', {
       chat_id: row.chatId, ...msg,
       ephemeral_message_parameters: { receiver_user_id: q.from.id, callback_query_id: q.id },
@@ -400,7 +488,7 @@ export function createBot(deps) {
   async function refreshEphemeral(row, userId, eph) {
     const fresh = await store.get(row.chatId);
     if (!fresh) return;
-    const msg = renderPersonalHtml(buildPersonalViewModel(fresh.state, userId));
+    const msg = withHeroButton(renderPersonalHtml(buildPersonalViewModel(fresh.state, userId)));
     const r = await chatApi(fresh, 'editEphemeralMessageText', {
       chat_id: eph.chatId, ephemeral_message_id: eph.id, receiver_user_id: userId, ...msg,
     });
@@ -484,6 +572,7 @@ export function createBot(deps) {
       log({ event: 'phase', chatId: row.chatId, phase: row.state.phase, step: row.state.step, by: events.some((e) => e.type === 'DEADLINE') ? 'deadline' : 'players' });
     }
     if (events.some((e) => e.type === 'MATCH_ENDED')) {
+      await settleHeroes(row);
       await queueChronicle(row);
       if (newState.daily && row.daily) finishSortie(row);
     } else {
